@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -255,32 +256,42 @@ func TestRefusals(t *testing.T) {
 	r.refused("lower sequence", r.owner.Carry(t, r.grant(1, vtest.Later)), vrec.ReasonSequence, false)
 	r.refused("different record", r.owner.Carry(t, r.grant(2, vtest.Later+1)), vrec.ReasonDifferent, false)
 
-	// One stamp used twice: the grant's own carrier again, and another
-	// carrier on the stamp it used.
+	// One stamp used twice. The carrier the host holds, sent again, is
+	// answered as admitted and changes nothing. Another carrier on its
+	// stamp is refused, and so is the first one once the host no longer
+	// holds it.
 	g3 := r.owner.Envelope(t, r.grant(3, vtest.Later))
 	first := r.owner.CarryOn(t, g3, 40)
 	r.must(first)
-	r.refused("the same carrier again", first, "stamp_replay", false)
+	r.must(first)
+	if len(r.st.outs) != 1 || r.host.Count("bvpc_admitted_total", "kind=held decision=same") != 1 {
+		t.Fatal("a carrier the host holds, sent again, changed something")
+	}
 	r.refused("two carriers on one stamp", r.owner.CarryOn(t, r.owner.Envelope(t, r.grant(4, vtest.Later)), 40), "stamp_fork", false)
+	g4 := r.owner.Envelope(t, r.grant(4, vtest.Later))
+	r.must(r.owner.CarryEnvelope(t, g4))
+	r.refused("a replaced carrier again", first, "stamp_replay", false)
 
 	// A route outside its grant, with the grant held.
-	r.refused("route outside its grant", r.gw.Carry(t, r.route("2001:db8:b:1::/64", 1, vtest.Later)), vrec.ReasonAuthority, true)
-	r.refused("route longer than the grant allows", r.gw.Carry(t, r.route("2001:db8:a:1:2::/80", 1, vtest.Later)), vrec.ReasonAuthority, true)
+	r.refused("route outside its grant", r.gw.Carry(t, r.route("2001:db8:b:1::/64", 1, vtest.Later)), vrec.ReasonAuthority, false)
+	r.refused("route longer than the grant allows", r.gw.Carry(t, r.route("2001:db8:a:1:2::/80", 1, vtest.Later)), vrec.ReasonAuthority, false)
 
 	// A route by peering with a peer the owner has named no record for.
 	peer := [32]byte{7}
 	byPeering := r.route("2001:db8:c:1::/64", 1, vtest.Later)
 	byPeering.Authority = []vrec.Authority{{Kind: vrec.EvidencePeering, Evidence: peer[:]}}
 	r.refused("route by a peering nobody made", r.gw.Carry(t, byPeering), vrec.ReasonPeering, true)
+	// A route record of a key the owner never granted is not kept.
+	r.refused("route of a key with no grant", stranger.Carry(t, vtest.Route(r.net.ID, stranger.ID, "2001:db8:a:1::/64", 1, vtest.Later)), vrec.ReasonAuthority, true)
 
 	// The same record on another carrier changes nothing and uses no
 	// stamp.
 	before := len(r.seen.m)
-	r.must(r.owner.CarryEnvelope(t, g3))
-	if len(r.seen.m) != before || r.host.Count("bvpc_admitted_total", "kind=grant decision=same") != 1 {
+	r.must(r.owner.CarryEnvelope(t, g4))
+	if len(r.seen.m) != before || len(r.m.LS.stamps.reserved) != 0 || r.host.Count("bvpc_admitted_total", "kind=grant decision=same") != 1 {
 		t.Fatalf("a record already held used a stamp or was not counted as the same")
 	}
-	if got := r.ask(r.question(vlook.QRecords)); len(got) != 1 || vrec.SequenceOf(got[0].rec) != 3 {
+	if got := r.ask(r.question(vlook.QRecords)); len(got) != 1 || vrec.SequenceOf(got[0].rec) != 4 {
 		t.Fatalf("after the refusals the host answers %d records", len(got))
 	}
 	if n := len(r.st.outs); n != 1 {
@@ -288,15 +299,44 @@ func TestRefusals(t *testing.T) {
 	}
 }
 
-// TestRefusedStampIsNotUsed: a carrier refused after its stamp passed has
-// not used the stamp, so it is taken when what it waited for is there.
-func TestRefusedStampIsNotUsed(t *testing.T) {
+// TestRouteNeedsItsGrant: a route record sent before the host holds its
+// gateway's grant is refused for now, is not stored, and has not used its
+// stamp: the same carrier is taken once the grant is there.
+func TestRouteNeedsItsGrant(t *testing.T) {
+	r := newRig(t)
+	route := r.gw.Carry(t, r.route("2001:db8:a:1::/64", 1, vtest.Later))
+	r.refused("before its grant", route, vrec.ReasonAuthority, true)
+	if len(r.st.outs) != 0 || len(r.seen.m) != 0 || len(r.m.LS.stamps.reserved) != 0 {
+		t.Fatal("a route refused for now was stored or used its stamp")
+	}
+	r.must(r.owner.Carry(t, r.grant(1, vtest.Later)))
+	r.must(route)
+	if got := r.ask(r.question(vlook.QRecords)); len(got) != 2 || got[1].rec.Kind() != vrec.KindRoute || got[1].ctx.Waiting {
+		t.Fatalf("after its grant the route is answered as %+v", got)
+	}
+}
+
+// TestNoGrantNoName: route records from 100 keys the owner never granted
+// leave nothing on the host: no name, no stored carrier, no answer.
+func TestNoGrantNoName(t *testing.T) {
 	r := newRig(t)
 	r.must(r.owner.Carry(t, r.grant(1, vtest.Later)))
-	out := r.gw.Carry(t, r.route("2001:db8:b:1::/64", 1, vtest.Later))
-	r.refused("outside", out, vrec.ReasonAuthority, true)
-	r.must(r.owner.Carry(t, vtest.Grant(r.net.ID, r.gw.ID, "2001:db8::/32", 64, 2, vtest.Later)))
-	r.must(out)
+	for i := range 100 {
+		k := vtest.NewParty(t, byte(0x60+i), uint32(300+i))
+		r.tracker.Roots[k.Height] = vtest.Tracker(k).Roots[k.Height]
+		r.refused("a key with no grant", k.Carry(t, vtest.Route(r.net.ID, k.ID, "2001:db8:a:1::/64", 1, vtest.Later)), vrec.ReasonAuthority, true)
+	}
+	names, stored, _ := r.m.LS.Index.Counts(r.now)
+	if names != 1 || stored != 1 || len(r.st.outs) != 1 || len(r.seen.m) != 1 {
+		t.Fatalf("the host keeps %d names, %d records, %d outputs and %d stamps, want one of each", names, stored, len(r.st.outs), len(r.seen.m))
+	}
+	for _, q := range []string{vlook.QRecords, vlook.QChanges, vlook.QNetwork} {
+		for _, a := range r.ask(r.question(q)) {
+			if a.rec.Kind() == vrec.KindRoute {
+				t.Fatalf("%s answers a route of a key with no grant", q)
+			}
+		}
+	}
 }
 
 // TestOwner: the owner is proven from headers when the first record
@@ -307,6 +347,11 @@ func TestOwner(t *testing.T) {
 	grant := r.owner.Carry(t, r.grant(1, vtest.Later))
 	root := r.tracker.Roots[r.net.Height]
 	delete(r.tracker.Roots, r.net.Height)
+	logs := len(r.host.Logs)
+	r.mount(r.tracker)
+	if !slices.ContainsFunc(r.host.Logs[logs:], func(l string) bool { return strings.Contains(l, "not proven") }) {
+		t.Fatal("a mount that could not prove the owner said nothing")
+	}
 	r.refused("headers behind the ownership proof", grant, vrec.ReasonOwner, true)
 	r.tracker.Roots[r.net.Height] = root
 	r.must(grant)
@@ -417,25 +462,251 @@ func TestReplaceWithdrawExpire(t *testing.T) {
 	}
 }
 
-// TestWaitingRoute: a route record whose grant is not held is kept and
-// marked waiting, and is in force once the grant arrives. When the grant
-// expires it waits again.
+// TestWaitingRoute: a route record whose grant is held and not live is
+// kept and marked waiting, after the owner's records and the routes in
+// force. A grant that expires or is withdrawn makes its routes wait, and a
+// route sent under a withdrawn grant is taken and waits.
 func TestWaitingRoute(t *testing.T) {
 	r := newRig(t)
-	r.must(r.gw.Carry(t, r.route("2001:db8:a:1::/64", 1, vtest.Later)))
-	got := r.ask(r.question(vlook.QRecords))
-	if len(got) != 1 || !got[0].ctx.Waiting {
-		t.Fatalf("a route with no grant is answered as %+v, want waiting", got)
-	}
+	gw2 := vtest.NewParty(t, 0x23, 107)
+	r.tracker.Roots[107] = vtest.Tracker(gw2).Roots[107]
 	r.must(r.owner.Carry(t, r.grant(1, vtest.Later-600)))
-	if got := r.ask(r.question(vlook.QRecords)); len(got) != 2 || got[0].ctx.Waiting || got[1].ctx.Waiting {
-		t.Fatalf("with its grant held the host answers %+v, want two records, none waiting", got)
+	r.must(r.gw.Carry(t, r.route("2001:db8:a:1::/64", 1, vtest.Later)))
+	r.must(r.owner.Carry(t, vtest.Grant(r.net.ID, gw2.ID, "2001:db8:b::/48", 64, 1, vtest.Later)))
+	r.must(gw2.Carry(t, vtest.Route(r.net.ID, gw2.ID, "2001:db8:b:1::/64", 1, vtest.Later)))
+	kinds := func(got []answered) string {
+		var b strings.Builder
+		for _, a := range got {
+			b.WriteString(map[uint8]string{vrec.KindGrant: "g", vrec.KindRoute: "r", vrec.KindNetwork: "n"}[a.rec.Kind()])
+			if a.ctx.Waiting {
+				b.WriteString("w")
+			}
+			if a.ctx.Withdrawn {
+				b.WriteString("x")
+			}
+		}
+		return b.String()
 	}
+	if got := kinds(r.ask(r.question(vlook.QRecords))); got != "ggrr" {
+		t.Fatalf("the records are answered as %s, want the grants and then the routes", got)
+	}
+	// The first grant expires: its route waits and goes last.
 	r.now = time.Unix(vtest.Later-300, 0)
-	got = r.ask(r.question(vlook.QRecords))
-	if len(got) != 1 || !got[0].ctx.Waiting {
-		t.Fatalf("after the grant expired the host answers %+v, want the route, waiting", got)
+	got := r.ask(r.question(vlook.QRecords))
+	if kinds(got) != "grrw" || got[1].rec.(*vrec.Route).Gateway != gw2.ID {
+		t.Fatalf("after a grant expired the records are %s, want the route in force before the one that waits", kinds(got))
 	}
+	// The second grant is withdrawn: its route waits too, and a new route
+	// of that gateway is taken and waits.
+	r.must(r.owner.Carry(t, vtest.Grant(r.net.ID, gw2.ID, "2001:db8:b::/48", 64, 2, vtest.Past)))
+	if got := kinds(r.ask(r.question(vlook.QRecords))); got != "rwrw" {
+		t.Fatalf("after a grant was withdrawn the records are %s", got)
+	}
+	r.must(gw2.Carry(t, vtest.Route(r.net.ID, gw2.ID, "2001:db8:b:2::/64", 2, vtest.Later)))
+	if got := kinds(r.ask(r.question(vlook.QChanges))); got != "gxrwrw" {
+		t.Fatalf("the changes are %s, want the withdrawn grant and two routes that wait", got)
+	}
+	// Pages keep the order.
+	q := r.question(vlook.QChanges)
+	q.Limit = 1
+	var paged string
+	for range 4 {
+		got := r.ask(q)
+		paged += kinds(got)
+		if len(got) != 1 || !got[0].ctx.More {
+			break
+		}
+		q.Cursor, q.Host = got[0].ctx.Next, got[0].ctx.Host
+	}
+	if paged != "gxrwrw" {
+		t.Fatalf("page by page the changes are %s", paged)
+	}
+}
+
+// TestStoredAgain: the record a name holds, sent on a new stamp when the
+// host no longer stores its carrier, is stored again.
+func TestStoredAgain(t *testing.T) {
+	r := newRig(t)
+	env := r.owner.Envelope(t, r.grant(2, vtest.Later))
+	first := r.owner.CarryEnvelope(t, env)
+	r.must(first)
+	tx, _ := transaction.NewTransactionFromBEEF(first)
+	if err := r.m.LS.OutputEvicted(context.Background(), &transaction.Outpoint{Txid: *tx.TxID()}); err != nil {
+		t.Fatal(err)
+	}
+	delete(r.st.outs, transaction.Outpoint{Txid: *tx.TxID()})
+	if got := r.ask(r.question(vlook.QRecords)); len(got) != 0 {
+		t.Fatal("an evicted record is answered")
+	}
+	r.must(r.owner.CarryEnvelope(t, env))
+	if got := r.ask(r.question(vlook.QRecords)); len(got) != 1 || vrec.SequenceOf(got[0].rec) != 2 || len(r.seen.m) != 2 {
+		t.Fatalf("the record sent again is answered as %+v", got)
+	}
+}
+
+// TestTwoNetworks: a question about one network reads and answers only
+// that network's records, and a carrier on one network's topic that names
+// the other is refused there and left out of the index.
+func TestTwoNetworks(t *testing.T) {
+	r := newRig(t)
+	other := vtest.NewNet(t, r.owner, 2, 108)
+	r.tracker.Roots[108] = vtest.Tracker(other).Roots[108]
+	n2, err := NewNetwork(other.Topic, other.Proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.cfg.Networks = append(r.cfg.Networks, n2)
+	r.mount(r.tracker)
+	for i := range 3 {
+		r.must(r.owner.Carry(t, r.grant(uint64(i+1), vtest.Later)))
+	}
+	tm2 := r.m.Module.Topics[n2.Carry].(*TopicManager)
+	theirs := r.owner.Carry(t, vtest.Grant(other.ID, r.gw.ID, "2001:db8:c::/48", 64, 7, vtest.Later))
+	if _, err := tm2.Admit(context.Background(), theirs); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.m.LS.take(context.Background(), r.m.LS.nets[other.ID], theirs); err != nil {
+		t.Fatal(err)
+	}
+	tx, _ := transaction.NewTransactionFromBEEF(theirs)
+	op := transaction.Outpoint{Txid: *tx.TxID()}
+	r.st.outs[op] = &bmodule.Output{Outpoint: op, Topic: n2.Carry, Beef: theirs}
+
+	mine := r.ask(r.question(vlook.QChanges))
+	q := r.question(vlook.QChanges)
+	q.Network = hex.EncodeToString(other.ID[:])
+	its := r.ask(q)
+	if len(mine) != 1 || vrec.SequenceOf(mine[0].rec) != 3 || len(its) != 1 || vrec.SequenceOf(its[0].rec) != 7 {
+		t.Fatalf("the two networks answer %+v and %+v", mine, its)
+	}
+	seen := 0
+	r.m.LS.Index.Scan(r.net.ID, false, 0, func(row Row) bool {
+		seen++
+		if row.Name.Network != r.net.ID {
+			t.Fatal("a scan of one network read another's record")
+		}
+		return true
+	})
+	if seen != 1 {
+		t.Fatalf("a scan of one network read %d records, want its one", seen)
+	}
+	// On the wrong topic: the manager refuses it, and the index does too
+	// when it is handed the stored carrier directly.
+	wrong := r.owner.Carry(t, vtest.Grant(other.ID, r.gw.ID, "2001:db8:c::/48", 64, 8, vtest.Later))
+	r.refused("another network's record", wrong, vrec.ReasonNetwork, false)
+	if _, _, err := r.m.LS.Index.Take(r.net.ID, r.owner.Envelope(t, vtest.Grant(other.ID, r.gw.ID, "2001:db8:c::/48", 64, 8, vtest.Later)), chainhash.Hash{1}, r.now); !errors.Is(err, vrec.ErrNetwork) {
+		t.Fatalf("the index took another network's record: %v", err)
+	}
+	if err := r.m.LS.take(context.Background(), r.m.LS.nets[r.net.ID], wrong); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.ask(q); len(got) != 1 || vrec.SequenceOf(got[0].rec) != 7 {
+		t.Fatal("a carrier stored under the wrong topic was indexed")
+	}
+}
+
+// TestIndexRules: the index itself keeps the rules of replacement, for a
+// carrier that reaches it without the manager (a restore, or two
+// admissions that cross).
+func TestIndexRules(t *testing.T) {
+	r := newRig(t)
+	x := r.m.LS.Index
+	env := func(seq, expiry uint64) []byte { return r.owner.Envelope(t, r.grant(seq, expiry)) }
+	if d, _, err := x.Take(r.net.ID, env(5, vtest.Later), chainhash.Hash{5}, r.now); err != nil || d != vrec.Take {
+		t.Fatal(d, err)
+	}
+	if _, _, err := x.Take(r.net.ID, env(4, vtest.Later), chainhash.Hash{4}, r.now); !errors.Is(err, vrec.ErrSequence) {
+		t.Fatalf("the index took a lower sequence: %v", err)
+	}
+	if _, _, err := x.Take(r.net.ID, env(5, vtest.Later+1), chainhash.Hash{6}, r.now); !errors.Is(err, vrec.ErrDifferent) {
+		t.Fatalf("the index took a different record under the held sequence: %v", err)
+	}
+	if d, _, err := x.Take(r.net.ID, env(5, vtest.Later), chainhash.Hash{7}, r.now); err != nil || d != vrec.Same || !x.Holds(chainhash.Hash{5}) {
+		t.Fatal("the same record replaced the one held", d, err)
+	}
+	d, replaced, err := x.Take(r.net.ID, env(6, vtest.Past), chainhash.Hash{8}, r.now)
+	if err != nil || d != vrec.Withdraw || replaced == nil || *replaced != (chainhash.Hash{5}) {
+		t.Fatal(d, replaced, err)
+	}
+	// A stored carrier with a lower sequence, handed over at a restore,
+	// is left out and deleted.
+	low := r.owner.Carry(t, r.grant(2, vtest.Later))
+	tx, _ := transaction.NewTransactionFromBEEF(low)
+	op := transaction.Outpoint{Txid: *tx.TxID()}
+	r.st.outs[op] = &bmodule.Output{Outpoint: op, Topic: r.tm().Topic, Beef: low}
+	r.mount(r.tracker)
+	if r.st.outs[op] != nil || r.m.LS.Index.Held(vrec.Name{Network: r.net.ID, Kind: vrec.KindGrant, Subject: r.gw.ID}).Sequence != 6 {
+		t.Fatal("a stored carrier below the held sequence was restored")
+	}
+}
+
+// TestSweepAndCompact: an expired record's carrier, and a withdrawal's,
+// leave storage after KeepExpired and their names keep their sequences;
+// the journal is written again with one line a name, at start and when it
+// grows.
+func TestSweepAndCompact(t *testing.T) {
+	r := newRig(t)
+	fj, err := NewFileJournal(r.cfg.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.journal = fj
+	r.mount(r.tracker)
+	r.must(r.owner.Carry(t, vtest.NetworkRecord(r.net, 1, vtest.Later+7*86400)))
+	r.must(r.owner.Carry(t, r.grant(1, vtest.Later)))
+	for seq := uint64(1); seq <= 5; seq++ {
+		r.must(r.gw.Carry(t, r.route("2001:db8:a:1::/64", seq, vtest.Later)))
+	}
+	r.must(r.gw.Carry(t, r.route("2001:db8:a:1::/64", 6, vtest.Past)))
+	lines := func() int {
+		text, err := os.ReadFile(filepath.Join(r.cfg.StateDir, JournalFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Count(string(text), "\n")
+	}
+	if lines() != 9 || len(r.st.outs) != 3 {
+		t.Fatalf("%d journal lines and %d outputs before the sweep, want 9 and 3", lines(), len(r.st.outs))
+	}
+	// Within KeepExpired nothing leaves.
+	r.now = time.Unix(vtest.Later+3600, 0)
+	r.m.LS.Sweep(context.Background())
+	if len(r.st.outs) != 3 {
+		t.Fatal("a record left storage before KeepExpired")
+	}
+	r.now = time.Unix(vtest.Later+int64(KeepExpired/time.Second)+1, 0)
+	r.m.LS.Sweep(context.Background())
+	if len(r.st.outs) != 1 || r.host.Count("bvpc_dropped_total", "why=expired") != 2 {
+		t.Fatalf("%d outputs after the sweep, want the network record alone", len(r.st.outs))
+	}
+	if got := r.ask(r.question(vlook.QChanges)); len(got) != 1 || got[0].rec.Kind() != vrec.KindNetwork {
+		t.Fatalf("after the sweep the changes are %+v", got)
+	}
+	// A restart writes the journal again: the host line and one line a
+	// name. The floors hold.
+	_ = fj.Close()
+	r.mount(r.tracker)
+	if lines() != 4 {
+		t.Fatalf("%d journal lines after the restart, want 4", lines())
+	}
+	r.now = vtest.Now
+	r.refused("below a floor", r.gw.Carry(t, r.route("2001:db8:a:1::/64", 5, vtest.Later)), vrec.ReasonSequence, false)
+	r.refused("a different record at a floor", r.owner.Carry(t, r.grant(1, vtest.Later+5)), vrec.ReasonDifferent, false)
+	if got := r.ask(r.question(vlook.QRecords)); len(got) != 1 {
+		t.Fatalf("after the restart the host answers %d records", len(got))
+	}
+	// A journal that grows past its bound is written again while running.
+	r.must(r.owner.Carry(t, r.grant(2, vtest.Later)))
+	x := r.m.LS.Index
+	for i := range 2*3 + CompactSlack {
+		if _, _, err := x.Take(r.net.ID, r.gw.Envelope(t, r.route("2001:db8:a:1::/64", uint64(10+i), vtest.Later)), chainhash.Hash{byte(i), byte(i >> 8), 1}, r.now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := lines(); n > 2*3+CompactSlack {
+		t.Fatalf("the journal holds %d lines for 3 names", n)
+	}
+	_ = fj.Close()
 }
 
 // TestPaging: an answer is bounded, its last record says there is more,
@@ -464,7 +735,7 @@ func TestPaging(t *testing.T) {
 		if len(got) != 2 || page > 3 {
 			t.Fatalf("page %d holds %d records", page, len(got))
 		}
-		q.After, q.Host = last.Mark, last.Host
+		q.Cursor, q.Host = last.Next, last.Host
 	}
 	if seen != 5 {
 		t.Fatalf("paging answered %d records, want 5", seen)
@@ -527,12 +798,12 @@ func TestRestart(t *testing.T) {
 	if len(before) != 2 || len(after) != 3 {
 		t.Fatalf("%d changes before the restart and %d after, want 2 and 3", len(before), len(after))
 	}
-	for i := range before {
-		if after[i].ctx != before[i].ctx {
-			t.Fatalf("change %d came back as %+v, was %+v", i, after[i].ctx, before[i].ctx)
-		}
+	// The owner's records come first: the grant, the restored network
+	// record, then the withdrawn route.
+	if after[0].ctx != before[0].ctx || after[2].ctx != before[1].ctx || !after[2].ctx.Withdrawn {
+		t.Fatalf("the changes came back as %+v, were %+v", after, before)
 	}
-	if after[2].rec.Kind() != vrec.KindNetwork {
+	if after[1].rec.Kind() != vrec.KindNetwork {
 		t.Fatal("the carrier the journal lacked was not restored")
 	}
 	r.refused("below a withdrawn name's sequence, after a restart", r.gw.Carry(t, r.route("2001:db8:a:1::/64", 2, vtest.Later)), vrec.ReasonSequence, false)

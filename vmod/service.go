@@ -15,8 +15,6 @@ import (
 	"github.com/bsv-blockchain/go-sdk/overlay/lookup"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
-	"github.com/lightwebinc/bcommon/carrier"
-	"github.com/lightwebinc/bcommon/guard"
 	bmodule "github.com/lightwebinc/bcommon/module"
 	"github.com/lightwebinc/bcommon/postage"
 
@@ -58,24 +56,99 @@ type Options struct {
 	Now func() time.Time
 }
 
+// KeepExpired is how long a record's carrier stays in storage after the
+// record expired, or after it was taken as a withdrawal: long enough for
+// an asker that polls for changes to learn of a withdrawal, and for the
+// record a withdrawal replaced to expire by itself at the default
+// lifetimes.
+const KeepExpired = 24 * time.Hour
+
 // network is one carried network and its owner, once proven.
 type network struct {
 	Network
+	// admit makes one admission to the network's topic one step: its
+	// check reads the index and the record of stamps used as they stand.
+	admit sync.Mutex
 	mu    sync.Mutex
 	owner *[33]byte
+}
+
+// stamps is the record of stamps used, shared by every network's
+// admissions. A stamp is written to the record only when the engine has
+// stored its carrier (Service.take); between a carrier's check and that
+// moment the stamp is reserved in memory, so no other carrier passes on
+// it.
+type stamps struct {
+	mu       sync.Mutex
+	seen     postage.Seen
+	reserved map[postage.Outpoint][32]byte
+}
+
+// record writes a stamp as used by a carrier, once.
+func (s *stamps) record(o postage.Outpoint, carrier [32]byte, height uint32) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.reserved, o)
+	if _, ok := s.seen.Lookup(o); ok {
+		return nil
+	}
+	if err := s.seen.Add(o, carrier, height); err != nil {
+		return err
+	}
+	return s.seen.Sync()
+}
+
+// checkSeen is the record of stamps used as one check sees it: the
+// record, and the stamps other carriers have reserved. What the verifier
+// adds is a reservation, not a record.
+type checkSeen struct {
+	s    *stamps
+	adds []postage.Outpoint
+}
+
+func (c *checkSeen) Lookup(o postage.Outpoint) ([32]byte, bool) {
+	c.s.mu.Lock()
+	defer c.s.mu.Unlock()
+	return c.s.seen.Lookup(o)
+}
+
+func (c *checkSeen) Add(o postage.Outpoint, carrier [32]byte, _ uint32) error {
+	c.s.mu.Lock()
+	defer c.s.mu.Unlock()
+	if by, ok := c.s.reserved[o]; ok && by != carrier {
+		return fmt.Errorf("the stamp is being used by the carrier %s", chainhash.Hash(by))
+	}
+	c.s.reserved[o] = carrier
+	c.adds = append(c.adds, o)
+	return nil
+}
+
+func (c *checkSeen) Sync() error { return nil }
+
+func (c *checkSeen) Floor() uint32 {
+	c.s.mu.Lock()
+	defer c.s.mu.Unlock()
+	return c.s.seen.Floor()
+}
+
+// release gives up the check's reservations: its carrier was not taken.
+func (c *checkSeen) release() {
+	c.s.mu.Lock()
+	defer c.s.mu.Unlock()
+	for _, o := range c.adds {
+		delete(c.s.reserved, o)
+	}
 }
 
 // Service is the module's one state: the index, the door the topic
 // managers admit through, and ls_bvpc. Its methods are safe for concurrent
 // use.
 type Service struct {
-	o     Options
-	Index *Index
-	nets  map[[32]byte]*network
-	carry map[string]*network
-
-	// admit makes one admission's check and its stamp's record one step.
-	admit sync.Mutex
+	o      Options
+	Index  *Index
+	nets   map[[32]byte]*network
+	carry  map[string]*network
+	stamps *stamps
 
 	mu       sync.Mutex
 	storage  bmodule.RestoreStorage
@@ -98,7 +171,8 @@ func NewService(o Options) (*Service, error) {
 	if o.Seen == nil {
 		o.Seen = &memSeen{m: map[postage.Outpoint][32]byte{}}
 	}
-	s := &Service{o: o, Index: NewIndex(o.Journal), nets: map[[32]byte]*network{}, carry: map[string]*network{}}
+	s := &Service{o: o, Index: NewIndex(o.Journal), nets: map[[32]byte]*network{}, carry: map[string]*network{},
+		stamps: &stamps{seen: o.Seen, reserved: map[postage.Outpoint][32]byte{}}}
 	for _, n := range o.Networks {
 		if s.carry[n.Carry] != nil {
 			return nil, fmt.Errorf("vmod: two networks are carried under %s", n.Carry)
@@ -124,29 +198,6 @@ func (s *memSeen) Add(o postage.Outpoint, c [32]byte, _ uint32) error {
 func (s *memSeen) Sync() error   { return nil }
 func (s *memSeen) Floor() uint32 { return 0 }
 
-// heldSeen is the record of stamps used for one check: it reads the
-// record and holds back what the verifier adds, so a stamp is recorded as
-// used only once the whole check has passed. A carrier refused at a later
-// step, which may be sent again, has not used its stamp.
-type heldSeen struct {
-	postage.Seen
-	adds []func() error
-}
-
-func (h *heldSeen) Add(o postage.Outpoint, c [32]byte, height uint32) error {
-	h.adds = append(h.adds, func() error { return h.Seen.Add(o, c, height) })
-	return nil
-}
-
-func (h *heldSeen) commit() error {
-	for _, add := range h.adds {
-		if err := add(); err != nil {
-			return err
-		}
-	}
-	return h.Sync()
-}
-
 // ownerOf is the network's owner, proven against headers the first time
 // it is asked and kept from then on.
 func (s *Service) ownerOf(ctx context.Context, n *network) ([33]byte, error) {
@@ -163,22 +214,35 @@ func (s *Service) ownerOf(ctx context.Context, n *network) ([33]byte, error) {
 	return t.Owner, nil
 }
 
+// Prove proves every network's owner that is not proven yet, and logs
+// each that cannot be: a host whose headers have not reached a proof
+// starts, and proves the owner when the first record arrives.
+func (s *Service) Prove(ctx context.Context) {
+	for _, n := range s.o.Networks {
+		if _, err := s.ownerOf(ctx, s.nets[n.ID]); err != nil {
+			s.o.Host.Log("bvpc: the owner of a network is not proven; its records are refused until it is", map[string]any{"network": n.Topic, "topic": n.Carry, "err": err.Error()})
+		}
+	}
+}
+
 // check is the whole check of one stamp proof for a network this host
 // carries, against the index as it stands: vrec.CheckCarrier with the
-// host's headers, the proven owner and the record of stamps used. commit
-// records the stamp as used; the caller calls it once it takes the record.
-func (s *Service) check(ctx context.Context, n *network, proof []byte) (c *vrec.Carried, commit func() error, err error) {
+// host's headers, the proven owner and the record of stamps used. A
+// carrier that passes holds a reservation of its stamp; the caller
+// releases it when it does not take the record.
+func (s *Service) check(ctx context.Context, n *network, proof []byte) (*vrec.Carried, *checkSeen, error) {
 	owner, err := s.ownerOf(ctx, n)
 	if err != nil {
 		return nil, nil, err
 	}
-	seen := &heldSeen{Seen: s.o.Seen}
+	seen := &checkSeen{s: s.stamps}
 	v := &postage.Verifier{Headers: s.o.Headers, Policy: postage.Policy{MinValue: s.o.MinStamp, Seen: seen}, MaxBytes: vrec.MaxProof}
-	c, err = vrec.CheckCarrier(ctx, v, proof, s.Index.State(n.ID, owner, s.o.Now()))
+	c, err := vrec.CheckCarrier(ctx, v, proof, s.Index.State(n.ID, owner, s.o.Now()))
 	if err != nil {
+		seen.release()
 		return nil, nil, err
 	}
-	return c, seen.commit, nil
+	return c, seen, nil
 }
 
 // TopicManager is the manager of one network's control topic.
@@ -216,31 +280,47 @@ func (t *TopicManager) IdentifyAdmissibleOutputs(ctx context.Context, beef *tran
 }
 
 // Admit decides one stamp proof.
+//
+// A crash must not turn a good carrier into one refused for good, so the
+// order is: the manager checks and reserves the stamp in memory; the
+// engine stores the carrier; the lookup service journals the record and
+// only then writes the stamp as used (Service.take). A crash before the
+// engine stores leaves nothing, and the carrier is taken when sent again.
+// A crash after it leaves a stored carrier that Restore indexes and whose
+// stamp it writes. A carrier sent again after all of it is answered as
+// admitted, not as a replay: the store is idempotent.
 func (t *TopicManager) Admit(ctx context.Context, proof []byte) (overlay.AdmittanceInstructions, error) {
 	none := overlay.AdmittanceInstructions{OutputsToAdmit: []uint32{}, CoinsToRetain: []uint32{}}
+	take := overlay.AdmittanceInstructions{OutputsToAdmit: []uint32{0}, CoinsToRetain: []uint32{}}
 	m := t.s.o.Host.Metrics()
-	t.s.admit.Lock()
-	defer t.s.admit.Unlock()
-	c, commit, err := t.s.check(ctx, t.n, proof)
+	t.n.admit.Lock()
+	defer t.n.admit.Unlock()
+	c, seen, err := t.s.check(ctx, t.n, proof)
 	if err != nil {
 		var r *vrec.Refusal
 		if !errors.As(err, &r) {
 			return none, err
+		}
+		if r.Reason == "stamp_replay" {
+			if tx, _, perr := vrec.Carrier(proof); perr == nil && t.s.Index.Holds(*tx.TxID()) {
+				m.Inc("bvpc_admitted_total", map[string]string{"kind": "held", "decision": vrec.Same.String()}, 1)
+				return take, nil
+			}
 		}
 		m.Inc("bvpc_refused_total", map[string]string{"reason": r.Reason}, 1)
 		t.s.o.Host.Log("tm_bvpc refused", map[string]any{"topic": t.Topic, "reason": r.Reason, "detail": r.Err.Error()})
 		return none, &Refused{App: Name, Reason: r.Reason, Detail: r.Err.Error(), NotYet: r.NotYet}
 	}
 	m.Inc("bvpc_admitted_total", map[string]string{"kind": Kinds[c.Record.Kind()], "decision": c.Decision.String()}, 1)
-	if c.Decision == vrec.Same {
+	if c.Decision == vrec.Same && t.s.Index.Stored(c.Name) {
 		// The record held, on another carrier: nothing changes, and the
 		// stamp is not used.
+		seen.release()
 		return none, nil
 	}
-	if err := commit(); err != nil {
-		return none, fmt.Errorf("vmod: the record of stamps used: %w", err)
-	}
-	return overlay.AdmittanceInstructions{OutputsToAdmit: []uint32{0}, CoinsToRetain: []uint32{}}, nil
+	// Taken, or the record held whose carrier the host no longer stores:
+	// the new carrier is stored in its place.
+	return take, nil
 }
 
 // GetDocumentation implements module.TopicManager.
@@ -275,22 +355,6 @@ func (s *Service) Restored() bool {
 	return s.restored
 }
 
-// envelopeOf reads the envelope a stored carrier holds.
-func envelopeOf(beef []byte) (*transaction.Transaction, []byte, error) {
-	_, tx, _, err := guard.ParseBEEFWithin(beef, vrec.MaxProof, guard.DefaultLimits())
-	if err != nil {
-		return nil, nil, err
-	}
-	if tx == nil {
-		return nil, nil, errors.New("vmod: the BEEF names no transaction")
-	}
-	c, err := carrier.Decode(tx, vrec.Profile().Classify)
-	if err != nil {
-		return nil, nil, err
-	}
-	return tx, c.Payload, nil
-}
-
 // OutputAdmittedByTopic implements module.LookupService: the index takes
 // the record the manager admitted and the engine stored.
 func (s *Service) OutputAdmittedByTopic(ctx context.Context, p *bmodule.OutputAdmittedByTopic) error {
@@ -301,17 +365,20 @@ func (s *Service) OutputAdmittedByTopic(ctx context.Context, p *bmodule.OutputAd
 	return s.take(ctx, n, p.AtomicBEEF)
 }
 
-// take indexes one stored carrier. A record the index refuses now (another
-// took its name between the manager's check and here) is logged and left.
+// take indexes one stored carrier of a network's topic and writes its
+// stamp as used. It takes the same carrier any number of times. A record
+// the index refuses (another took its name between the manager's check
+// and here, or it names another network) is logged, deleted from storage
+// and left out.
 func (s *Service) take(ctx context.Context, n *network, beef []byte) error {
-	tx, env, err := envelopeOf(beef)
+	tx, env, err := vrec.Carrier(beef)
 	if err != nil {
 		return err
 	}
 	id := *tx.TxID()
-	d, replaced, err := s.Index.Take(env, id, s.o.Now())
+	d, replaced, err := s.Index.Take(n.ID, env, id, s.o.Now())
 	switch {
-	case errors.Is(err, vrec.ErrSequence), errors.Is(err, vrec.ErrDifferent):
+	case errors.Is(err, vrec.ErrSequence), errors.Is(err, vrec.ErrDifferent), errors.Is(err, vrec.ErrNetwork):
 		s.o.Host.Log("ls_bvpc left a stored record out", map[string]any{"txid": id.String(), "why": err.Error()})
 		s.delete(ctx, n, id, "refused")
 		return nil
@@ -320,6 +387,12 @@ func (s *Service) take(ctx context.Context, n *network, beef []byte) error {
 	}
 	if d != vrec.Same {
 		s.o.Host.Metrics().Inc("bvpc_journal_lines_total", nil, 1)
+	}
+	if in := tx.Inputs[0]; in.SourceTXID != nil && in.SourceTransaction != nil && in.SourceTransaction.MerklePath != nil {
+		op := postage.NewOutpoint(*in.SourceTXID, in.SourceTxOutIndex)
+		if err := s.stamps.record(op, id, in.SourceTransaction.MerklePath.BlockHeight); err != nil {
+			s.o.Host.Log("ls_bvpc could not write a stamp as used", map[string]any{"txid": id.String(), "err": err.Error()})
+		}
 	}
 	if replaced != nil {
 		s.delete(ctx, n, *replaced, "replaced")
@@ -351,9 +424,24 @@ func (s *Service) OutputEvicted(_ context.Context, o *transaction.Outpoint) erro
 	return err
 }
 
+// Sweep drops the records that expired, or were taken as withdrawals,
+// more than KeepExpired ago, and deletes their carriers from storage. Each
+// name keeps its sequence.
+func (s *Service) Sweep(ctx context.Context) {
+	gone, err := s.Index.Expire(s.o.Now(), KeepExpired)
+	if err != nil {
+		s.o.Host.Log("ls_bvpc could not drop expired records", map[string]any{"err": err.Error()})
+	}
+	for _, g := range gone {
+		if n := s.nets[g.Network]; n != nil {
+			s.delete(ctx, n, g.Carrier, "expired")
+		}
+	}
+}
+
 // Restore implements module.Restorer: the index from the journal, then
 // every carrier of this module's topics the host hands over that the
-// journal lacks.
+// index does not hold, then a sweep of what expired.
 func (s *Service) Restore(ctx context.Context, outputs []bmodule.Output, storage bmodule.RestoreStorage) (int, error) {
 	n, err := s.Index.Load()
 	if err != nil {
@@ -364,7 +452,7 @@ func (s *Service) Restore(ctx context.Context, outputs []bmodule.Output, storage
 	s.mu.Unlock()
 	for _, o := range outputs {
 		nw := s.carry[o.Topic]
-		if nw == nil || o.Outpoint.Index != 0 || s.Index.Known(o.Outpoint.Txid) {
+		if nw == nil || o.Outpoint.Index != 0 || s.Index.Holds(o.Outpoint.Txid) {
 			continue
 		}
 		beef := o.Beef
@@ -386,14 +474,45 @@ func (s *Service) Restore(ctx context.Context, outputs []bmodule.Output, storage
 		}
 		n++
 	}
+	s.Sweep(ctx)
 	s.mu.Lock()
 	s.restored = true
 	s.mu.Unlock()
 	return n, nil
 }
 
-// rows are the index's answer to a question, before the bounds.
-func (s *Service) rows(q *vlook.Question) ([]Row, error) {
+// The classes an answer is ordered by: the owner's records first, then
+// the route records in force, then those that wait, then those withdrawn.
+const (
+	classOwner = iota
+	classRoute
+	classWaiting
+	classWithdrawn
+)
+
+// found is one record chosen for an answer.
+type found struct {
+	row   Row
+	class int
+}
+
+func parseCursor(c string) (class int, mark uint64, err error) {
+	if c == "" {
+		return 0, 0, nil
+	}
+	if _, err := fmt.Sscanf(c, "%d.%d", &class, &mark); err != nil || class < classOwner || class > classWithdrawn || c != cursor(class, mark) {
+		return 0, 0, fmt.Errorf("%w: cursor", vlook.ErrQuestion)
+	}
+	return class, mark, nil
+}
+
+func cursor(class int, mark uint64) string { return fmt.Sprintf("%d.%d", class, mark) }
+
+// choose lists the records that answer a question, in the answer's order,
+// and stops at one more than most: the caller then knows there are more.
+// It reads only the question's network, each of its two lists in mark
+// order, and sorts nothing.
+func (s *Service) choose(q *vlook.Question, most int) ([]found, error) {
 	id, gw, err := q.IDs()
 	if err != nil {
 		return nil, err
@@ -401,22 +520,68 @@ func (s *Service) rows(q *vlook.Question) ([]Row, error) {
 	if s.nets[id] == nil {
 		return nil, fmt.Errorf("%w: this host does not carry the network %s", vlook.ErrQuestion, q.Network)
 	}
-	now := s.o.Now()
+	from, fromMark, err := parseCursor(q.Cursor)
+	if err != nil {
+		return nil, err
+	}
 	after := q.After
 	if q.Host != "" && q.Host != s.Index.Host() {
-		after = 0
+		// Another state's marks: the answer starts from the beginning.
+		after, from, fromMark = 0, 0, 0
 	}
-	switch q.Q {
-	case vlook.QNetwork:
-		return s.Index.List(id, 0, false, now, func(n vrec.Name) bool { return n.Kind == vrec.KindNetwork }), nil
-	case vlook.QGateway:
-		return s.Index.List(id, after, false, now, func(n vrec.Name) bool {
-			return (n.Kind == vrec.KindGrant || n.Kind == vrec.KindRoute) && n.Subject == gw
-		}), nil
-	case vlook.QChanges:
-		return s.Index.List(id, after, true, now, nil), nil
+	now := s.o.Now()
+	st := s.Index.State(id, [33]byte{}, now)
+	var out []found
+	for class := from; class <= classWithdrawn && len(out) <= most; class++ {
+		if q.Q == vlook.QNetwork && class != classOwner {
+			break
+		}
+		start := after
+		if class == from {
+			start = max64(after, fromMark)
+		}
+		s.Index.Scan(id, class != classOwner, start, func(r Row) bool {
+			switch q.Q {
+			case vlook.QNetwork:
+				if r.Name.Kind != vrec.KindNetwork {
+					return true
+				}
+			case vlook.QGateway:
+				if (r.Name.Kind != vrec.KindGrant && r.Name.Kind != vrec.KindRoute) || r.Name.Subject != gw {
+					return true
+				}
+			}
+			is := classOwner
+			switch rt, route := r.Record.(*vrec.Route); {
+			case r.Withdrawn:
+				if q.Q != vlook.QChanges {
+					return true
+				}
+				if route {
+					is = classWithdrawn
+				}
+			case !vrec.Live(r.Record, now):
+				return true
+			case route:
+				// The same judgment admission makes of a route's authority.
+				if is = classRoute; vrec.Authorized(rt, st) != nil {
+					is = classWaiting
+				}
+			}
+			if is == class {
+				out = append(out, found{r, class})
+			}
+			return len(out) <= most
+		})
 	}
-	return s.Index.List(id, after, false, now, nil), nil
+	return out, nil
+}
+
+func max64(a, b uint64) uint64 {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 // Answer answers one question: the carriers, each with its BEEF from the
@@ -430,7 +595,11 @@ func (s *Service) Answer(ctx context.Context, service string, query []byte) ([]b
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.rows(q)
+	limit := q.Limit
+	if limit == 0 {
+		limit = vlook.DefaultLimit
+	}
+	rows, err := s.choose(q, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -440,35 +609,29 @@ func (s *Service) Answer(ctx context.Context, service string, query []byte) ([]b
 	if storage == nil || !restored {
 		return nil, errNoStorage
 	}
-	limit := q.Limit
-	if limit == 0 {
-		limit = vlook.DefaultLimit
-	}
-	host, now := s.Index.Host(), s.o.Now()
+	host := s.Index.Host()
 	out := make([]bmodule.HydratedOutput, 0, min(len(rows), limit))
 	var last *vlook.Context
 	size := 0
 	more := false
-	for _, r := range rows {
-		found, err := storage.FindOutput(ctx, &transaction.Outpoint{Txid: r.Carrier}, "")
+	for _, f := range rows {
+		got, err := storage.FindOutput(ctx, &transaction.Outpoint{Txid: f.row.Carrier}, "")
 		if err != nil {
 			return nil, err
 		}
-		if found == nil || found.Beef == nil {
+		if got == nil || got.Beef == nil {
 			continue
 		}
-		if len(out) > 0 && (len(out) >= limit || size+len(found.Beef) > vlook.MaxAnswerBytes) {
+		if len(out) > 0 && (len(out) >= limit || size+len(got.Beef) > vlook.MaxAnswerBytes) {
 			more = true
 			break
 		}
-		c := &vlook.Context{Mark: r.Mark, Host: host, Withdrawn: r.Withdrawn}
-		if rt, ok := r.Record.(*vrec.Route); ok && !r.Withdrawn {
-			c.Waiting = s.Index.Waiting(rt, now)
-		}
-		size += len(found.Beef)
-		out = append(out, bmodule.HydratedOutput{Beef: found.Beef})
-		last = c
-		if err := setContext(&out[len(out)-1], c); err != nil {
+		last = &vlook.Context{Mark: f.row.Mark, Host: host, Waiting: f.class == classWaiting, Withdrawn: f.row.Withdrawn, Next: cursor(f.class, f.row.Mark)}
+		size += len(got.Beef)
+		out = append(out, bmodule.HydratedOutput{Beef: got.Beef})
+		c := *last
+		c.Next = ""
+		if err := setContext(&out[len(out)-1], &c); err != nil {
 			return nil, err
 		}
 	}
@@ -509,10 +672,10 @@ func (s *Service) GetDocumentation() string {
 		"Questions are JSON objects with `q` and `network` (a TopicID, 64 hex characters):",
 		"`network` (the network record), `records` (every record in force), `gateway` (the",
 		"grant and the route records of one `gateway` key) and `changes` (records marked",
-		"after `after`, withdrawals included). `records`, `gateway` and `changes` page by",
-		"`after`, `host` and `limit`. An answer is a list of carriers with their sheets,",
-		"each with a context: the host's `mark`, `waiting`, `withdrawn` and `more`. Every",
-		"question is free.",
+		"after `after`, withdrawals included). An answer is a list of carriers with their",
+		"sheets, the owner's records first, each with a context: the host's `mark` and",
+		"`host`, `waiting`, `withdrawn`, and on the last `more` and `next`. To page, ask",
+		"again with `cursor` set to `next` and `host` to the host's. Every question is free.",
 	}, "\n")
 }
 
