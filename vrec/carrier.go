@@ -192,9 +192,9 @@ func refuseRecord(err error, env []byte) *Refusal {
 	case errors.Is(err, ErrDifferent):
 		r.Reason = ReasonDifferent
 	case errors.Is(err, ErrAuthority):
-		r.Reason, r.NotYet = ReasonAuthority, true
+		r.Reason = ReasonAuthority
 	case errors.Is(err, ErrPeering):
-		r.Reason, r.NotYet = ReasonPeering, true
+		r.Reason = ReasonPeering
 	default:
 		r.Reason = ReasonField
 		if _, perr := Parse(env); perr != nil {
@@ -253,30 +253,35 @@ func Pending(r *Route, s *State) bool {
 	return false
 }
 
-// Peek reads the envelope a stamp proof's carrier holds, with nothing
-// checked: enough to sort records before CheckCarrier judges them.
-func Peek(proof []byte) (*Envelope, error) {
-	env := payloadOf(proof, MaxProof)
-	if env == nil {
-		return nil, fmt.Errorf("%w: the proof holds no carrier", ErrField)
+// Carrier reads a stamp proof's carrier and the payload it holds, with
+// nothing checked: enough to name or sort a record before CheckCarrier
+// judges it, and to read one a holder stored after it passed.
+func Carrier(proof []byte) (*transaction.Transaction, []byte, error) {
+	if len(proof) > MaxProof {
+		return nil, nil, fmt.Errorf("%w: the proof is over %d bytes", ErrField, MaxProof)
 	}
-	return Parse(env)
-}
-
-// payloadOf reads the payload a stamp proof's carrier holds, unjudged.
-func payloadOf(proof []byte, bound int) []byte {
-	if len(proof) > bound {
-		return nil
+	_, tx, _, err := guard.ParseBEEFWithin(proof, MaxProof, guard.DefaultLimits())
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", ErrField, err)
 	}
-	_, tx, _, err := guard.ParseBEEFWithin(proof, bound, guard.DefaultLimits())
-	if err != nil || tx == nil {
-		return nil
+	if tx == nil {
+		return nil, nil, fmt.Errorf("%w: the proof names no transaction", ErrField)
 	}
 	c, err := carrier.Decode(tx, func([]byte) (bool, error) { return true, nil })
 	if err != nil {
-		return nil
+		return nil, nil, fmt.Errorf("%w: %w", ErrField, err)
 	}
-	return c.Payload
+	return tx, c.Payload, nil
+}
+
+// Peek reads the envelope a stamp proof's carrier holds, with nothing
+// checked.
+func Peek(proof []byte) (*Envelope, error) {
+	_, env, err := Carrier(proof)
+	if err != nil {
+		return nil, err
+	}
+	return Parse(env)
 }
 
 // CheckCarrier is the whole check of one record as it travels, the same
@@ -288,9 +293,15 @@ func payloadOf(proof []byte, bound int) []byte {
 //     stamp's identity as s.Stamp: form, kind, signer, signature, the
 //     record's form and network, who may sign it (s.Owner is the owner
 //     ProveOwner proved), and the sequence against s.Held;
-//  3. for a route record that is taken: Authorized, by its grant or its
-//     peering records. A route whose authority is not held yet (Pending)
-//     passes and is marked Waiting.
+//  3. for a route record that is taken, its authority. The holder has
+//     never held a grant from the owner to the route's gateway (s.Held
+//     has nothing under the grant's name): refused for now, so a holder
+//     keeps no route record of a key the owner never named (Check has
+//     already refused a route by peering whose peer the owner has no
+//     record for). Authorized passes: the route is in force. The grant, or
+//     a peering record, is held and not live, or the peer's record has not
+//     come (Pending): the route is taken and marked Waiting. The records
+//     are held and live and do not cover the route: refused.
 //
 // Every refusal is a *Refusal. s.Stamp is set by this function.
 func CheckCarrier(ctx context.Context, v *postage.Verifier, proof []byte, s *State) (*Carried, error) {
@@ -305,7 +316,7 @@ func CheckCarrier(ctx context.Context, v *postage.Verifier, proof []byte, s *Sta
 		if code == verify.RefusedDecode {
 			// A carrier whose envelope does not parse names no identity,
 			// so the verifier cannot go on: the refusal is the envelope's.
-			if env := payloadOf(proof, max(v.MaxBytes, MaxProof)); env != nil {
+			if _, env, err := Carrier(proof); err == nil {
 				if _, err := Parse(env); err != nil {
 					return nil, refuseRecord(err, env)
 				}
@@ -317,10 +328,20 @@ func CheckCarrier(ctx context.Context, v *postage.Verifier, proof []byte, s *Sta
 	st.Stamp = stamp.Minter
 	c, err := Check(stamp.Payload, &st)
 	if err != nil {
-		return nil, refuseRecord(err, stamp.Payload)
+		r := refuseRecord(err, stamp.Payload)
+		// The owner's peering record for the route's peer may still come.
+		r.NotYet = r.NotYet || errors.Is(err, ErrPeering)
+		return nil, r
 	}
 	out := &Carried{Checked: c, Stamp: stamp}
 	if rt, ok := c.Record.(*Route); ok && c.Decision == Take {
+		if st.Held == nil || st.Held(Name{Network: st.Network, Kind: KindGrant, Subject: rt.Gateway}) == nil {
+			reason, sentinel := ReasonAuthority, ErrAuthority
+			if c.Name.Authority == EvidencePeering {
+				reason, sentinel = ReasonPeering, ErrPeering
+			}
+			return nil, &Refusal{Reason: reason, NotYet: true, Err: fmt.Errorf("%w: no grant to %x has been held", sentinel, rt.Gateway[:8])}
+		}
 		if err := Authorized(rt, &st); err != nil {
 			if !Pending(rt, &st) {
 				return nil, refuseRecord(err, stamp.Payload)
