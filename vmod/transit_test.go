@@ -78,6 +78,23 @@ func TestTransitQuestion(t *testing.T) {
 	}
 }
 
+// TestTransitQuestionKind: a grant and a route record of the station's
+// own key under the topic are not answered to the transit question.
+func TestTransitQuestionKind(t *testing.T) {
+	station := vtest.NewParty(t, 0x31, 131)
+	r := newRigOf(t, station, station, vtest.NewNet(t, station, 1, 130))
+	r.must(station.Carry(t, vtest.Grant(r.net.ID, station.ID, "2001:db8:a::/48", 64, 1, vtest.Later)))
+	r.must(station.Carry(t, vtest.Route(r.net.ID, station.ID, "2001:db8:a:1::/64", 1, vtest.Later)))
+	if got := r.ask(r.question(vlook.QRecords)); len(got) != 2 {
+		t.Fatalf("records: %d", len(got))
+	}
+	q := r.question(vlook.QTransit)
+	q.Station = hex.EncodeToString(station.ID[:])
+	if got := r.ask(q); len(got) != 0 {
+		t.Fatalf("the transit question answers %d records of other kinds", len(got))
+	}
+}
+
 // TestRouteVia: a route record with a via locator is admitted under its
 // grant and answered with the via key it was sent with.
 func TestRouteVia(t *testing.T) {

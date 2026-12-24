@@ -54,7 +54,17 @@ func (h *fakeHost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Context []byte `json:"context"`
 	}
 	outs := []out{}
+	var req struct {
+		Query vlook.Question `json:"query"`
+	}
+	_ = json.Unmarshal(body, &req)
 	for i, proof := range h.proofs {
+		// The one-record questions are answered with that kind only.
+		if req.Query.Q == vlook.QTransit {
+			if e, err := vrec.Peek(proof); err != nil || e.Kind != vrec.KindTransit {
+				continue
+			}
+		}
 		c := vlook.Context{Mark: uint64(i + 1), Host: "feedfacefeedface"}
 		if i == len(h.proofs)-1 && h.incomplete {
 			c.More = true
@@ -555,6 +565,20 @@ func TestTransit(t *testing.T) {
 	via := hex.EncodeToString(s.ownerID[:])
 	run(t, 0, s.cmd(s.both(), "route", "publish", "-home", s.gw, "-prefix", "2001:db8:a:1::/64", "-locator", "[2001:db8:ffff::a]:8750",
 		"-locator", "[2001:db8:fffe::1]:8750,2,1,"+via, "-site", "a")...)
+	_, errOut := run(t, 0, s.cmd(s.both(), "route", "publish", "-home", s.gw, "-prefix", "2001:db8:a:1::/64",
+		"-locator", "[2001:db8:fffe::1]:8750,2,1,"+via, "-site", "a", "-via-topic", s.net.Topic, "-via-topic-proof", s.proof)...)
+	if strings.Contains(errOut, "warning") {
+		t.Fatalf("a station whose record is held: %s", errOut)
+	}
+	other := key(0x44)
+	if _, errOut = run(t, 0, s.cmd(s.both(), "route", "publish", "-home", s.gw, "-prefix", "2001:db8:a:1::/64",
+		"-locator", "[2001:db8:fffe::1]:8750,2,1,"+hex.EncodeToString(other[:]), "-site", "a", "-via-topic", s.net.Topic, "-via-topic-proof", s.proof)...); !strings.Contains(errOut, "no host holds a transit record") {
+		t.Fatalf("a station with no record: %s", errOut)
+	}
+	if _, errOut = run(t, 0, s.cmd(s.both(), "route", "publish", "-home", s.gw, "-prefix", "2001:db8:a:1::/64",
+		"-locator", "[2001:db8:fffe::1]:8750,2,1,"+via, "-site", "a")...); !strings.Contains(errOut, "not checked") {
+		t.Fatalf("no via topic: %s", errOut)
+	}
 	if out, _ = run(t, 0, s.cmd(s.both(), "show")...); !strings.Contains(out, "via "+via) {
 		t.Fatalf("show: %s", out)
 	}

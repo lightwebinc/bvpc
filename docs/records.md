@@ -219,7 +219,19 @@ destination chooses its providers, as a customer does.
 
 A reader that does not know key 7 keeps it and writes it back, as any
 key below 64, so a route record with a via locator has the same bytes in
-bgateway's static file.
+bgateway's static file. Such a reader uses the locator as a direct one:
+it would send to the station's address as if it were the gateway's. A
+gateway must handle via locators, or refuse records that carry them,
+before it reads records with them.
+
+`Check` cannot tell a transit topic from a network topic: both are a
+topic with a proven owner. So a network's owner may post a transit record
+naming itself on its own network topic. That record can do little: the
+`transit` question asks for one exact pair of topic and station, so a
+sender finds it only if it asks that topic for that station, and every
+view sorts records by kind (`View.Transits` holds transit records only;
+grants, routes and peerings never come from one). It cannot pass for
+another station, which must sign its own record on a topic it owns.
 
 A sender sets a hop limit on a batch it sends through transit;
 `vrec.DefaultHopLimit` is 4. The hop carrier that carries it is not a

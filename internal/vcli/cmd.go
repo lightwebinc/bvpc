@@ -926,6 +926,8 @@ func routePublish(ctx context.Context, c *cmd, args []string) error {
 	originAS := c.fs.Uint64("origin-as", 0, "the AS the prefixes originate in (0 = none)")
 	peer := c.fs.String("peer", "", "publish a peer network's imported prefixes, as a border gateway: the peer's TopicID or data topic")
 	peerProof := c.fs.String("peer-topic-proof", "", "with -peer and -host: the peer's data topic's ownership proof, a file. The peer's peering record is asked of the hosts and checked against it")
+	viaTopic := c.fs.String("via-topic", "", "with a via locator and -host: the transit station's topic, whose hosts are asked for its transit record")
+	viaProof := c.fs.String("via-topic-proof", "", "with -via-topic: that topic's ownership proof, a file")
 	var peerHosts multi
 	c.fs.Var(&peerHosts, "peer-host", "with -peer: an overlay host that carries the peer network; give it once for each (default: the hosts of -host)")
 	if err := c.parse(args); err != nil {
@@ -963,6 +965,9 @@ func routePublish(ctx context.Context, c *cmd, args []string) error {
 		if l.Via == h.id {
 			return usagef("locator %s: a gateway is not its own transit", l.Addr)
 		}
+	}
+	if len(n.hosts) > 0 {
+		n.warnVia(ctx, a.Locators, *viaTopic, *viaProof, c.stderr)
 	}
 	name, peerNet, err := routeName(n, h, *peer)
 	if err != nil {
@@ -1126,6 +1131,37 @@ func peerWithdraw(ctx context.Context, c *cmd, args []string) error {
 	}
 	defer h.Close()
 	return c.withdraw(ctx, n, h, vrec.Name{Network: n.id, Kind: vrec.KindPeering, Peer: id})
+}
+
+// warnVia says, for each via locator, whether the hosts hold a transit
+// record of its station in force under the station's topic. It refuses
+// nothing: a station may publish its record later.
+func (n *net) warnVia(ctx context.Context, ls []vrec.Locator, topic, proofFile string, stderr io.Writer) {
+	for _, l := range ls {
+		if !l.HasVia() {
+			continue
+		}
+		if topic == "" || proofFile == "" {
+			say(stderr, "bvpc: warning: no -via-topic and -via-topic-proof: the transit record of %x is not checked\n", l.Via)
+			continue
+		}
+		var k *vlook.Kept
+		sheet, i, err := postage.ParseTopicName(topic)
+		var proof []byte
+		if err == nil {
+			proof, err = readBinary(proofFile)
+		}
+		if err == nil {
+			cl := &vlook.Client{Headers: n.headers, MinValue: 1, Now: func() time.Time { return n.now }}
+			k, _, err = cl.TransitRecord(ctx, vlook.TransitRequest{Topic: postage.TopicID(sheet, i), OwnerProof: proof, Station: l.Via, Hosts: n.hosts})
+		}
+		switch {
+		case err != nil:
+			say(stderr, "bvpc: warning: the transit record of %x could not be asked: %v\n", l.Via, err)
+		case k == nil || k.Withdrawn || !vrec.Live(k.Record, n.now):
+			say(stderr, "bvpc: warning: no host holds a transit record of %x in force; senders cannot reach this gateway through it yet\n", l.Via)
+		}
+	}
 }
 
 // transitPublish signs and submits a transit station's record under its

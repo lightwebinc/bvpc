@@ -154,6 +154,7 @@ bvpc route withdraw -home /srv/homes/gateway-a $NET
 |---|---|
 | `-prefix` | a prefix the gateway reaches. Give it once for each |
 | `-locator` | `ADDRESS:PORT` or `ADDRESS:PORT,PRIORITY,WEIGHT`: an outer address the gateway is reached at. Without them the priority is 1 and the weight 1. `ADDRESS:PORT,PRIORITY,WEIGHT,VIA` is a via locator: a transit station's address and its key, 66 hex characters, through which the gateway is reached. A via key that is the gateway's own is refused before a stamp is used |
+| `-via-topic`, `-via-topic-proof` | with a via locator and `-host`: the station's transit topic and its ownership proof. The hosts are asked for the station's transit record, and the command warns, without refusing, when none is in force. Without them it warns that the record is not checked |
 | `-site` | the site the gateway serves, which is the site its grant names. Without it the command takes the site of the grant the hosts hold |
 | `-preference` | orders gateways for one prefix, highest first. 100 when not given |
 | `-tag`, `-origin-as` | tags, and the AS the prefixes originate in |
