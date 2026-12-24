@@ -1,0 +1,378 @@
+// Package vrec holds the signed records of a virtual network: the network
+// record, the member grant, the route record and the peering record, each in
+// an envelope its signer signs.
+//
+// Every record is a deterministic CBOR map (bcommon cbor) with unsigned
+// integer keys, read through bcommon record; docs/records.md gives each
+// field with its number and its ranges.
+//
+//	envelope "gwf" 0x01: kind, body, signer, signature
+//	grant    "gwg" 0x01: one member's authority over prefixes (kind 2)
+//	route    "gwo" 0x01: where one gateway's prefixes live    (kind 3)
+//	network  "gwn" 0x01: what every gateway of a network agrees on (kind 4)
+//	peering  "gwp" 0x01: what a network accepts from another  (kind 5)
+//
+// The envelope, the grant and the route record are the ones of bgateway's
+// static file. A grant or a route record written here has the bytes it has
+// inside that file's table.
+//
+// The signature is the signer's key under [1, "bgateway"], key id "grants",
+// counterparty anyone, over SHA-256 of the envelope magic, the kind as two
+// bytes big-endian and the body. Anyone derives that key from the signer's
+// identity key.
+//
+// Keys above a map's last defined key and below 64 are kept and ignored. A
+// key of 64 or above that this reader does not know refuses the record. The
+// envelope takes no key but its five. Every list is in ascending order of
+// its elements' encodings, with no element twice: one set has one encoding.
+//
+// # Forms this package chose
+//
+// The control topic of a network record (key 2) is the provable topic's
+// name as text, "tm_pt_", 64 lowercase hex characters, "_" and a decimal
+// counter: 72 to 81 bytes, held to bcommon postage's grammar.
+//
+// The group of a network record (key 3) is a map with no magic: 1 the hall
+// (text, 12 to 42 bytes of lowercase letters and underscores), 2 the origin
+// (36 bytes: a txid and an output index), 3 the group id (16 bytes). These
+// are the three values borg names a group by. The hall's full grammar is
+// borg's to check.
+//
+// A route record that shows peering (authority kind 4) carries the peer
+// network's TopicID, 32 bytes, as that authority's evidence. A route record
+// that travels alone shows exactly one authority.
+//
+// # Checks
+//
+// Check runs the record-level checks on one envelope, in a fixed order, and
+// Authorized runs the two that a route record needs. Neither reads a
+// carrier, a stamp or a topic proof: the caller gives the identity the
+// carrier's stamp key derives from and the owner the topic proof names.
+package vrec
+
+import (
+	"errors"
+	"net/netip"
+
+	"github.com/bsv-blockchain/go-sdk/wallet"
+	"github.com/lightwebinc/bcommon/cbor"
+	"github.com/lightwebinc/bcommon/pushdrop"
+)
+
+// Magics, key 0 of each record.
+const (
+	MagicEnvelope = "gwf\x01"
+	MagicGrant    = "gwg\x01"
+	MagicRoute    = "gwo\x01"
+	MagicNetwork  = "gwn\x01"
+	MagicPeering  = "gwp\x01"
+)
+
+// ProtocolName and KeyID name the key that signs an envelope:
+// [1, "bgateway"], key id "grants".
+const (
+	ProtocolName = "bgateway"
+	KeyID        = "grants"
+)
+
+// Bounds. A record that exceeds any of them is refused, by the writer and
+// by the reader alike.
+const (
+	// MaxBody bounds one record; MaxEnvelope the envelope around it.
+	MaxBody     = 1 << 16
+	MaxEnvelope = MaxBody + 256
+	MaxPrefixes = 64
+	MaxLocators = 16
+	MaxTags     = 32
+	MaxTag      = 32
+	// MaxAuthority bounds a route record's authority list as the static
+	// file reads it. A route record that travels alone shows one.
+	MaxAuthority = 8
+	MaxEvidence  = 4096
+	MaxSite      = 32
+	MaxTerms     = 1024
+	MaxEndpoint  = 255
+	MaxBorders   = 16
+	// MaxSignature bounds a DER signature.
+	MaxSignature = 72
+	// MaxIgnorableKey is the highest key a reader may ignore.
+	MaxIgnorableKey = 63
+	// MinSizeLimit and MaxSizeLimit bound a network's inner size limit.
+	MinSizeLimit = 1280
+	MaxSizeLimit = 9000
+	// MaxPeriod bounds a network's period, in seconds.
+	MaxPeriod = 1<<32 - 1
+	// MinControlTopic and MaxControlTopic bound a control topic's name.
+	MinControlTopic = 72
+	MaxControlTopic = 81
+	// MinHall and MaxHall bound a hall identifier; OriginLen and
+	// GroupIDLen are the lengths of a group's origin and identifier.
+	MinHall    = 12
+	MaxHall    = 42
+	OriginLen  = 36
+	GroupIDLen = 16
+)
+
+// Numbered values. Each numbered field is one byte with the same ranges:
+// 0 and 255 reserved, 1 to 127 assigned, 128 to 191 first come first
+// served, 192 to 254 private or experimental use. A value in range that
+// this reader does not know is not an error: the entry it marks grants or
+// reaches nothing here.
+const (
+	// Envelope kinds. Kind 1 is the static file's table, which this
+	// package does not read.
+	KindGrant   uint8 = 2 // one grant, signed by the owner
+	KindRoute   uint8 = 3 // one route record, signed by its gateway
+	KindNetwork uint8 = 4 // the network record, signed by the owner
+	KindPeering uint8 = 5 // one peering record, signed by the owner
+
+	// Address families: the Internet's address family numbers.
+	FamilyIPv4 uint8 = 1
+	FamilyIPv6 uint8 = 2
+
+	// Roles of a member.
+	RoleGateway uint8 = 1 // signs batches from, and holds routes for, its prefixes
+	RoleBorder  uint8 = 2 // a gateway that also carries between two peered networks
+
+	// Evidence kinds of prefix authority.
+	EvidenceGrant       uint8 = 1 // a member grant signed by the network's owner
+	EvidenceAttestation uint8 = 2 // a registry attestation; gives nothing today
+	EvidenceOrigin      uint8 = 3 // a route origin authorization; gives nothing today
+	EvidencePeering     uint8 = 4 // the two peering records of two networks
+
+	// Locator transports.
+	TransportLink uint8 = 1 // the sealed unicast link, a TCP stream
+)
+
+// DefaultPreference is a route's preference when its writer has no reason
+// to choose another.
+const DefaultPreference = 100
+
+// Refusals. A record's form is also refused with bcommon record's own
+// errors (ErrMissing, ErrType, ErrRange, ErrList and the rest), unwrapped.
+var (
+	// ErrField is a field outside its rule.
+	ErrField = errors.New("vrec: invalid field")
+	// ErrCritical is a key of 64 or above this reader does not know, or
+	// any key of an envelope beyond its five.
+	ErrCritical = errors.New("vrec: unknown key that must be understood")
+	// ErrKind is an envelope of a kind this reader does not take.
+	ErrKind = errors.New("vrec: unknown envelope kind")
+	// ErrStamp is an envelope whose signer is not the identity its
+	// carrier's stamp key derives from.
+	ErrStamp = errors.New("vrec: the signer is not the stamp's identity")
+	// ErrSignature is a signature that does not verify.
+	ErrSignature = errors.New("vrec: bad signature")
+	// ErrNetwork is a record for another network.
+	ErrNetwork = errors.New("vrec: another network's record")
+	// ErrSigner is a record signed by a key that may not sign its kind.
+	ErrSigner = errors.New("vrec: wrong signer for this kind of record")
+	// ErrNoOwner is a check asked for with no proven owner.
+	ErrNoOwner = errors.New("vrec: no proven owner given")
+	// ErrSequence is a record older than the one held under its name.
+	ErrSequence = errors.New("vrec: a lower sequence than the one held")
+	// ErrDifferent is a second record under a sequence already held.
+	ErrDifferent = errors.New("vrec: a different record under the sequence held")
+	// ErrAuthority is a route with a prefix no live grant covers.
+	ErrAuthority = errors.New("vrec: a route without prefix authority")
+	// ErrPeering is a route by peering that the peering records do not bear out.
+	ErrPeering = errors.New("vrec: a route without peering")
+)
+
+// Prefix is one prefix of either family. MaxLen is read in a grant and in
+// an import list: the longest prefix inside it a route may name.
+type Prefix struct {
+	netip.Prefix
+	MaxLen int
+	Extra  cbor.Map
+}
+
+// Grant is a member grant: the owner's word that Member may use Prefixes.
+type Grant struct {
+	Network  [32]byte
+	Member   [33]byte
+	Prefixes []Prefix
+	Role     uint8
+	// Evidence names the kind of authority; EvidenceData is its bytes,
+	// empty for an owner's grant.
+	Evidence     uint8
+	EvidenceData []byte
+	// AS is the member's AS number; HasAS says whether it is given.
+	AS       uint32
+	HasAS    bool
+	Expiry   uint64 // unix seconds
+	Sequence uint64
+	Extra    cbor.Map
+}
+
+// Locator is one outer address a gateway is reached at.
+type Locator struct {
+	Addr netip.AddrPort
+	// Priority orders locators, lowest first; Weight shares load among
+	// those of one priority.
+	Priority  uint8
+	Weight    uint8
+	Transport uint8
+	Extra     cbor.Map
+}
+
+// Authority is one piece of evidence a route shows for its prefixes.
+type Authority struct {
+	Kind     uint8
+	Evidence []byte
+	Extra    cbor.Map
+}
+
+// Terms are a gateway's door terms and channel endpoint.
+type Terms struct {
+	Door     []byte
+	Endpoint string
+	Extra    cbor.Map
+}
+
+// Route is a route record: Gateway reaches Prefixes at Locators.
+type Route struct {
+	Network  [32]byte
+	Gateway  [33]byte
+	Prefixes []Prefix
+	Locators []Locator
+	// OriginAS is the AS the prefixes originate in; HasOriginAS says
+	// whether it is given.
+	OriginAS    uint32
+	HasOriginAS bool
+	// Site names the site this gateway serves; gateways of one site share
+	// it. Empty is none.
+	Site []byte
+	// Preference orders gateways for one prefix, highest first.
+	Preference uint32
+	Tags       [][]byte
+	Authority  []Authority
+	Terms      *Terms
+	Expiry     uint64 // unix seconds
+	Sequence   uint64
+	Extra      cbor.Map
+}
+
+// Group names a borg group: the hall, the organization's origin and the
+// group's identifier.
+type Group struct {
+	Hall   string
+	Origin [OriginLen]byte
+	ID     [GroupIDLen]byte
+	Extra  cbor.Map
+}
+
+// Network is a network record: what every gateway of the network agrees on.
+type Network struct {
+	// Network is the data topic's TopicID.
+	Network [32]byte
+	// ControlTopic is the provable name of the topic the records travel on.
+	ControlTopic string
+	Group        Group
+	// SizeLimit is the inner size limit, in bytes.
+	SizeLimit uint16
+	// Period is how often keys are offered and sending keys step, in seconds.
+	Period uint32
+	// ClearTopic says whether topic traffic may travel unsealed.
+	ClearTopic bool
+	// Derivation is the version of the derived prefix, 0 for none.
+	Derivation uint8
+	Expiry     uint64 // unix seconds
+	Sequence   uint64
+	Extra      cbor.Map
+}
+
+// Peering is a peering record: what Network accepts from Peer, and through
+// which gateways.
+type Peering struct {
+	Network [32]byte
+	Peer    [32]byte
+	// Import lists the peer's prefixes this network accepts, each with a
+	// maximum length.
+	Import []Prefix
+	// Borders are the gateway keys that may carry between the two.
+	Borders  [][33]byte
+	Expiry   uint64 // unix seconds
+	Sequence uint64
+	Extra    cbor.Map
+}
+
+// Record is one of the four records: *Grant, *Route, *Network or *Peering.
+type Record interface {
+	// Kind is the envelope kind the record travels under.
+	Kind() uint8
+	// Encode writes the record: an envelope's body.
+	Encode() ([]byte, error)
+	head() (network [32]byte, expiry, sequence uint64)
+}
+
+// Kind is KindGrant.
+func (*Grant) Kind() uint8 { return KindGrant }
+
+// Kind is KindRoute.
+func (*Route) Kind() uint8 { return KindRoute }
+
+// Kind is KindNetwork.
+func (*Network) Kind() uint8 { return KindNetwork }
+
+// Kind is KindPeering.
+func (*Peering) Kind() uint8 { return KindPeering }
+
+func (g *Grant) head() ([32]byte, uint64, uint64)   { return g.Network, g.Expiry, g.Sequence }
+func (r *Route) head() ([32]byte, uint64, uint64)   { return r.Network, r.Expiry, r.Sequence }
+func (n *Network) head() ([32]byte, uint64, uint64) { return n.Network, n.Expiry, n.Sequence }
+func (p *Peering) head() ([32]byte, uint64, uint64) { return p.Network, p.Expiry, p.Sequence }
+
+// NetworkOf is the network a record names.
+func NetworkOf(r Record) [32]byte { n, _, _ := r.head(); return n }
+
+// ExpiryOf is a record's expiry, in unix seconds.
+func ExpiryOf(r Record) uint64 { _, e, _ := r.head(); return e }
+
+// SequenceOf is a record's sequence.
+func SequenceOf(r Record) uint64 { _, _, s := r.head(); return s }
+
+// Derivation is the signing key's derivation: counterparty anyone, so
+// anyone recomputes the key from the signer's identity key.
+func Derivation() pushdrop.Derivation {
+	return pushdrop.Derivation{
+		Protocol: wallet.Protocol{SecurityLevel: wallet.SecurityLevelEveryApp, Protocol: ProtocolName},
+		KeyID:    KeyID,
+	}
+}
+
+// inside reports whether p lies inside one of the prefixes ps, no longer
+// than that one's maximum length.
+func inside(ps []Prefix, p netip.Prefix) bool {
+	for _, gp := range ps {
+		if gp.Addr().BitLen() == p.Addr().BitLen() && gp.Bits() <= p.Bits() && p.Bits() <= gp.MaxLen && gp.Contains(p.Addr()) {
+			return true
+		}
+	}
+	return false
+}
+
+// Covers reports whether the grant gives its member authority over a
+// prefix: an owner's grant to a gateway or a border gateway, with the
+// prefix inside one of the grant's and no longer than that one's maximum
+// length.
+func (g *Grant) Covers(p netip.Prefix) bool {
+	if (g.Role != RoleGateway && g.Role != RoleBorder) || g.Evidence != EvidenceGrant {
+		return false
+	}
+	return inside(g.Prefixes, p)
+}
+
+// Accepts reports whether the peering record's import list takes a prefix:
+// inside one of the list's and no longer than that one's maximum length.
+func (p *Peering) Accepts(x netip.Prefix) bool { return inside(p.Import, x) }
+
+// Names reports whether the peering record names a gateway as a border.
+func (p *Peering) Names(gateway [33]byte) bool {
+	for _, b := range p.Borders {
+		if b == gateway {
+			return true
+		}
+	}
+	return false
+}
