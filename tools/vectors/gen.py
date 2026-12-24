@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""Writes the record vectors of bvpc's vrec package.
+
+This is a second implementation: it shares no code with the Go package or
+with the libraries that package builds on. The CBOR is written by hand, and
+so are secp256k1, deterministic ECDSA (RFC 6979) and the signing key's
+derivation (BRC-42). It uses the Python 3 standard library only.
+
+    cd /var/tmp && python3 -I <repo>/tools/vectors/gen.py <repo>/vrec/testdata
+    cd /var/tmp && python3 -I <repo>/tools/vectors/gen.py --check <repo>/vrec/testdata
+
+Every key here is made up for the test (32 equal bytes). Every address is
+from a documentation or local range (2001:db8::/32, fd00::/8).
+"""
+
+import hashlib
+import hmac
+import ipaddress
+import os
+import sys
+
+# --- CBOR, deterministic, by hand ------------------------------------------
+
+
+def head(major, n):
+    if n < 24:
+        return bytes([major << 5 | n])
+    if n < 1 << 8:
+        return bytes([major << 5 | 24, n])
+    if n < 1 << 16:
+        return bytes([major << 5 | 25]) + n.to_bytes(2, "big")
+    if n < 1 << 32:
+        return bytes([major << 5 | 26]) + n.to_bytes(4, "big")
+    return bytes([major << 5 | 27]) + n.to_bytes(8, "big")
+
+
+def u(n):
+    return head(0, n)
+
+
+def bs(b):
+    return head(2, len(b)) + bytes(b)
+
+
+def ts(s):
+    b = s.encode("utf-8")
+    return head(3, len(b)) + b
+
+
+def arr(items):
+    return head(4, len(items)) + b"".join(items)
+
+
+def aset(items):
+    """A list in the order the format asks: ascending encodings."""
+    items = sorted(items)
+    assert len(set(items)) == len(items)
+    return arr(items)
+
+
+def mp(m):
+    """A map from small unsigned keys, written in key order."""
+    out = head(5, len(m))
+    for k in sorted(m):
+        assert 0 <= k < 24
+        out += u(k) + m[k]
+    return out
+
+
+# --- secp256k1, RFC 6979, DER, BRC-42 --------------------------------------
+
+P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F
+N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+G = (
+    0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798,
+    0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8,
+)
+
+
+def add(a, b):
+    if a is None:
+        return b
+    if b is None:
+        return a
+    if a[0] == b[0]:
+        if (a[1] + b[1]) % P == 0:
+            return None
+        lam = 3 * a[0] * a[0] * pow(2 * a[1], -1, P) % P
+    else:
+        lam = (b[1] - a[1]) * pow(b[0] - a[0], -1, P) % P
+    x = (lam * lam - a[0] - b[0]) % P
+    return (x, (lam * (a[0] - x) - a[1]) % P)
+
+
+def mul(k, pt):
+    out = None
+    while k:
+        if k & 1:
+            out = add(out, pt)
+        pt = add(pt, pt)
+        k >>= 1
+    return out
+
+
+def compressed(pt):
+    return bytes([2 + (pt[1] & 1)]) + pt[0].to_bytes(32, "big")
+
+
+def rfc6979(d, h1):
+    """The nonce of RFC 6979 section 3.2, HMAC-SHA-256, for a 32-byte hash."""
+    x = d.to_bytes(32, "big")
+    h = (int.from_bytes(h1, "big") % N).to_bytes(32, "big")
+    v = b"\x01" * 32
+    k = b"\x00" * 32
+    k = hmac.new(k, v + b"\x00" + x + h, hashlib.sha256).digest()
+    v = hmac.new(k, v, hashlib.sha256).digest()
+    k = hmac.new(k, v + b"\x01" + x + h, hashlib.sha256).digest()
+    v = hmac.new(k, v, hashlib.sha256).digest()
+    while True:
+        v = hmac.new(k, v, hashlib.sha256).digest()
+        cand = int.from_bytes(v, "big")
+        if 1 <= cand < N:
+            return cand
+        k = hmac.new(k, v + b"\x00", hashlib.sha256).digest()
+        v = hmac.new(k, v, hashlib.sha256).digest()
+
+
+def der_int(n):
+    b = n.to_bytes(33, "big").lstrip(b"\x00")
+    if b[0] & 0x80:
+        b = b"\x00" + b
+    return b"\x02" + bytes([len(b)]) + b
+
+
+def sign(d, msg):
+    """ECDSA over SHA-256 of msg, deterministic, low S, DER."""
+    h1 = hashlib.sha256(msg).digest()
+    z = int.from_bytes(h1, "big")
+    k = rfc6979(d, h1)
+    r = mul(k, G)[0] % N
+    s = pow(k, -1, N) * (z + r * d) % N
+    assert r and s
+    if s > N // 2:
+        s = N - s
+    body = der_int(r) + der_int(s)
+    return b"\x30" + bytes([len(body)]) + body
+
+
+def child(d, invoice):
+    """BRC-42 with counterparty anyone (the key 1): the shared secret is
+    d * G, and the child key is d + HMAC-SHA-256(shared, invoice)."""
+    shared = compressed(mul(d, G))
+    t = int.from_bytes(hmac.new(shared, invoice.encode(), hashlib.sha256).digest(), "big")
+    return (d + t) % N
+
+
+INVOICE = "1-bgateway-grants"
+
+
+def envelope(d, kind, body):
+    magic = b"gwf\x01"
+    sig = sign(child(d, INVOICE), magic + kind.to_bytes(2, "big") + body)
+    return mp({0: bs(magic), 1: u(kind), 2: bs(body), 3: bs(compressed(mul(d, G))), 4: bs(sig)})
+
+
+# --- the records ------------------------------------------------------------
+
+
+def prefix(text, maxlen=None):
+    net = ipaddress.ip_network(text)
+    fam = 1 if net.version == 4 else 2
+    m = {1: u(fam), 2: bs(net.network_address.packed[: (net.prefixlen + 7) // 8]), 3: u(net.prefixlen)}
+    if maxlen is not None:
+        m[4] = u(maxlen)
+    return mp(m)
+
+
+def locator(addr, port, priority, weight):
+    a = ipaddress.ip_address(addr)
+    return mp({1: u(1 if a.version == 4 else 2), 2: bs(a.packed), 3: u(port), 4: u(priority), 5: u(weight), 6: u(1)})
+
+
+def key(seed):
+    return int.from_bytes(bytes([seed]) * 32, "big")
+
+
+OWNER = key(0x11)
+GW_A = key(0x21)
+GW_B = key(0x22)
+PUB_A = compressed(mul(GW_A, G))
+PUB_B = compressed(mul(GW_B, G))
+
+SHEET_X = hashlib.sha256(b"bvpc vector sheet x").hexdigest()
+SHEET_Y = hashlib.sha256(b"bvpc vector sheet y").hexdigest()
+DATA_X = "tm_pt_" + SHEET_X + "_1"
+CONTROL_X = "tm_pt_" + SHEET_X + "_2"
+NET_X = hashlib.sha256(DATA_X.encode()).digest()
+NET_Y = hashlib.sha256(("tm_pt_" + SHEET_Y + "_1").encode()).digest()
+EXPIRY = 1900000000
+
+HALL = "bvpc_abcdefghij"
+ORIGIN = hashlib.sha256(b"bvpc vector origin").digest() + (0).to_bytes(4, "big")
+GROUP = hashlib.sha256(b"bvpc vector group").digest()[:16]
+
+
+def grant():
+    return mp({
+        0: bs(b"gwg\x01"), 1: bs(NET_X), 2: bs(PUB_A),
+        3: aset([prefix("2001:db8:a::/48", 64), prefix("fd00:a::/32", 48)]),
+        4: u(1), 5: u(1), 6: bs(b""), 7: u(64512), 8: u(EXPIRY), 9: u(3),
+    })
+
+
+def route():
+    return mp({
+        0: bs(b"gwo\x01"), 1: bs(NET_X), 2: bs(PUB_A),
+        3: aset([prefix("2001:db8:a:1::/64")]),
+        4: aset([locator("2001:db8:ffff::a", 8750, 1, 3), locator("2001:db8:ffff::1a", 8750, 1, 1)]),
+        5: u(64512), 6: bs(b"a"), 7: u(100),
+        8: aset([bs(b"blue"), bs(b"edge")]),
+        9: aset([mp({1: u(1), 2: bs(b"")})]),
+        10: mp({1: bs(b"\x01"), 2: ts("https://gateway.example/channel")}),
+        11: u(EXPIRY), 12: u(5),
+    })
+
+
+def route_peering():
+    return mp({
+        0: bs(b"gwo\x01"), 1: bs(NET_X), 2: bs(PUB_B),
+        3: aset([prefix("2001:db8:b::/48")]),
+        4: aset([locator("2001:db8:ffff::b", 8750, 0, 1)]),
+        7: u(100), 8: aset([]),
+        9: aset([mp({1: u(4), 2: bs(NET_Y)})]),
+        11: u(EXPIRY), 12: u(1),
+    })
+
+
+def network():
+    return mp({
+        0: bs(b"gwn\x01"), 1: bs(NET_X), 2: ts(CONTROL_X),
+        3: mp({1: ts(HALL), 2: bs(ORIGIN), 3: bs(GROUP)}),
+        4: u(1280), 5: u(3600), 6: u(0), 7: u(0), 8: u(EXPIRY), 9: u(1),
+    })
+
+
+def peering():
+    return mp({
+        0: bs(b"gwp\x01"), 1: bs(NET_X), 2: bs(NET_Y),
+        3: aset([prefix("2001:db8:b::/48", 64)]),
+        4: aset([bs(PUB_B)]),
+        5: u(EXPIRY), 6: u(2),
+    })
+
+
+# name, envelope kind, signer, body
+VECTORS = [
+    ("grant", 2, OWNER, grant()),
+    ("route", 3, GW_A, route()),
+    ("route-peering", 3, GW_B, route_peering()),
+    ("network", 4, OWNER, network()),
+    ("peering", 5, OWNER, peering()),
+]
+
+
+def selftest():
+    # RFC 6979 has no secp256k1 vector; this one is widely published:
+    # key 1, message "Satoshi Nakamoto".
+    k = rfc6979(1, hashlib.sha256(b"Satoshi Nakamoto").digest())
+    assert k == 0x8F8A276C19F4149656B280621E358CCE24F5F52542772691EE69063B74F15D15, hex(k)
+    assert compressed(G).hex() == "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+
+
+def main(argv):
+    check = "--check" in argv
+    args = [a for a in argv if a != "--check"]
+    if len(args) != 1:
+        sys.exit("usage: gen.py [--check] <directory>")
+    selftest()
+    bad = 0
+    for name, kind, signer, body in VECTORS:
+        for path, data in ((name + ".body.hex", body), (name + ".hex", envelope(signer, kind, body))):
+            full = os.path.join(args[0], path)
+            text = data.hex() + "\n"
+            if check:
+                with open(full, encoding="ascii") as f:
+                    if f.read() != text:
+                        print("differs:", path)
+                        bad += 1
+            else:
+                with open(full, "w", encoding="ascii") as f:
+                    f.write(text)
+            print(f"{path}\t{len(data)} bytes")
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
