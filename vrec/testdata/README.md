@@ -12,6 +12,8 @@
 | `transit.body.hex`, `transit.hex`, `transit-plain.body.hex`, `transit-plain.hex` | the transit station's record (kind 6) with an AS number and both relations, and under the next sequence with neither and a kept key | `tools/vectors/gen.py` |
 | `refuse-route-via-self`, `refuse-transit-via`, `refuse-transit-as-alone`, `refuse-transit-evidence-grant`, `refuse-transit-no-relation` (`.body.hex`, `.hex`) | records a decoder refuses: a route through its own gateway, a transit locator with a via key, an AS number with no evidence, an AS number by evidence kind 1, an empty relation list | `tools/vectors/gen.py` |
 | `refuse-transit-signer.body.hex`, `refuse-transit-signer.hex` | the transit record signed by another key than the station it names: `Check` refuses it | `tools/vectors/gen.py` |
+| `binding.hex`, `binding-one.hex` | two evidence kind 2 bindings (no envelope) | `tools/vectors/gen.py` |
+| `refuse-binding-version`, `refuse-binding-as-zero`, `refuse-binding-key`, `refuse-binding-maxlen`, `refuse-binding-magic`, `refuse-binding-order` (`.hex`) | bindings the decoder refuses: version 2, AS number 0, an undefined key, a prefix with a maximum length, a grant's magic, prefixes out of order | `tools/vectors/gen.py` |
 | `table.body.hex`, `table.hex` | a static file's table of the two grants and the route record by a grant, and the same table in a signed envelope (kind 1) | `tools/vectors/gen.py` |
 | `static-v1.hex` | a signed static file with three grants and three route records | bgateway, `internal/grants/testdata/static-v1.hex` at commit `41bbbd3`, copied unchanged |
 

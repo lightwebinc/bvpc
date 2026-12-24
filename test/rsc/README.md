@@ -1,5 +1,10 @@
 # RSC lab trial
 
+`make rsc` runs `run.sh`, then the `evidence` package's live test
+(`TestLive`, [docs/evidence.md](../../docs/evidence.md)), which makes its
+own trust anchor with `mkrsc.py` and proves each refusal through both
+validators.
+
 `run.sh` makes a lab trust anchor, an RPKI Signed Checklist (RSC, RFC 9323)
 over a sample binding, and checks five cases with two independent
 validators. Background and findings: [docs/rsc.md](../../docs/rsc.md).
@@ -19,7 +24,7 @@ directory.
 | File | What it is |
 |---|---|
 | `run.sh` | the trial |
-| `mkrsc.py` | makes the trust anchor, its CRL and manifest, the TAL, the binding and the RSCs |
+| `mkrsc.py` | makes the trust anchor, its CRL and manifest, the TAL, a binding in the package's format (`--key`, `--not-after`), and RSCs (`--ee-from`, `--ee-days` set the EE certificate's validity) |
 | `rsync-local` | rsync stand-in for both validators |
 | `apnic/apnic-rsc`, `apnic/rsync` | run the APNIC proof of concept's `verify-rsc` as an optional third check |
 
@@ -92,5 +97,5 @@ The reasons each validator gives, as seen in the trial:
 
 | Object | Bytes |
 |---|---|
-| Binding (sample) | 69 |
+| Binding (sample) | 70 |
 | RSC, RSA 2048 EE, one unnamed entry, one AS and one prefix | 1551 |

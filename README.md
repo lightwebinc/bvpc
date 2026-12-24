@@ -18,6 +18,7 @@ uses it.
 | Overlay module | A topic manager for each control topic, the index of one record a name, and the lookup service `ls_bvpc` | `vmod` |
 | Lookup client | The six questions, and a client that asks several hosts and keeps the highest sequence of each name | `vlook` |
 | Engine mount | Registers the module in the Go overlay engine, and the `bvpc-engine` host that carries it; a Go module of its own | `engine` |
+| Evidence | Evidence kinds 2 and 3 of a grant: the binding and its RPKI Signed Checklist, checked through local validators (Routinator, rpki-client) with a verdict cache; origin validation | `evidence` |
 | Command | `bvpc`: create a network, grant, publish routes, peer, publish a transit record, show, verify, export a static file and an assertion file | `cmd/bvpc`, `internal/vcli` |
 | Vectors | A second writer of every record and signature, in plain Python, that shares no code with the package | `tools/vectors`, `vrec/testdata` |
 
@@ -34,6 +35,7 @@ make fuzz          # each fuzz target for 30 seconds
 make vectors-check # the vectors are the ones the Python generator writes
 make sizes         # record sizes
 make routers       # the stock router rig (needs FRR and StayRTR; not in CI)
+make rsc           # the RSC trial and the evidence live test (needs Routinator, rpki-client)
 ```
 
 Go 1.27.2 or later. Every Go command runs with `GOWORK=off`; the Makefile
@@ -53,6 +55,8 @@ sets it.
   rig measured.
 - [docs/rsc.md](docs/rsc.md): a lab trust anchor and an RPKI Signed
   Checklist over a binding, checked by two validators.
+- [docs/evidence.md](docs/evidence.md): grant evidence kinds 2 and 3, the
+  binding, the check, the validators and the verdict cache.
 
 ## License
 

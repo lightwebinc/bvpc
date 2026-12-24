@@ -374,7 +374,10 @@ func TestAuthorized(t *testing.T) {
 		{"grant of another network", nil, func(s *State) { s.Grants[nameGrantA].Network = netY }, ErrAuthority},
 		{"grant expired", nil, func(s *State) { s.Grants[nameGrantA].Expiry = at }, ErrAuthority},
 		{"grant of a role not known", nil, func(s *State) { s.Grants[nameGrantA].Role = 3 }, ErrAuthority},
-		{"grant by other evidence", nil, func(s *State) { s.Grants[nameGrantA].Evidence = EvidenceAttestation }, ErrAuthority},
+		{"grant by attestation, no verifier", nil, func(s *State) { s.Grants[nameGrantA].Evidence = EvidenceAttestation }, ErrEvidence},
+		{"grant by origin, no verifier", nil, func(s *State) { s.Grants[nameGrantA].Evidence = EvidenceOrigin }, ErrEvidence},
+		{"grant by peering evidence", nil, func(s *State) { s.Grants[nameGrantA].Evidence = EvidencePeering }, ErrAuthority},
+		{"grant by an unknown evidence kind", nil, func(s *State) { s.Grants[nameGrantA].Evidence = 9 }, ErrAuthority},
 		// One grant a name: a second grant to the gateway, filed anywhere
 		// else, is a record that was replaced and authorizes nothing.
 		{"a second grant under another name", func(r *Route) { r.Prefixes = []Prefix{rp("fd00:b::/48")} }, func(s *State) {

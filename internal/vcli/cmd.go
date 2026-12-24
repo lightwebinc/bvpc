@@ -33,6 +33,7 @@ import (
 	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/bcommon/publish"
 
+	"github.com/lightwebinc/bvpc/evidence"
 	"github.com/lightwebinc/bvpc/vlook"
 	"github.com/lightwebinc/bvpc/vrec"
 )
@@ -45,6 +46,7 @@ const usage = `bvpc: the records of a virtual network
   bvpc sheet add         -home DIR -in FILE -headers SOURCE
   bvpc network create    -home DIR NETWORK -group-hall H -group-origin HEX -group-id HEX
   bvpc grant             -home DIR NETWORK -member KEY -prefix PREFIX[,MAX] [-role member|border] [-as N] [-site NAME]
+                         [-evidence-kind 2 -evidence FILE | -evidence-kind 3]
   bvpc grant withdraw    -home DIR NETWORK -member KEY
   bvpc route publish     -home DIR NETWORK -prefix PREFIX -locator ADDRESS:PORT[,PRIORITY,WEIGHT[,VIA]]
                          [-peer NETWORK -peer-topic-proof FILE [-peer-host URL]]
@@ -59,6 +61,9 @@ const usage = `bvpc: the records of a virtual network
   bvpc verify            NETWORK [-in FILE]
   bvpc export static     -home DIR NETWORK -out FILE [-partial]
   bvpc export assertions NETWORK [-out FILE] [-partial]
+  bvpc evidence bind     -member KEY -as N -prefix PREFIX -not-after UNIX -out FILE
+  bvpc evidence frame    -binding FILE -rsc FILE -out FILE
+  bvpc evidence check    -evidence FILE -member KEY -as N -prefix PREFIX[,MAX] VALIDATORS
 
 NETWORK is: -topic NAME -topic-proof FILE -headers SOURCE -host URL [-host URL]
 (for transit, -topic is the transit operator's topic)
@@ -621,6 +626,9 @@ func init() {
 		"verify":            verifyCmd,
 		"export static":     exportStatic,
 		"export assertions": exportAssertions,
+		"evidence bind":     evidenceBind,
+		"evidence frame":    evidenceFrame,
+		"evidence check":    evidenceCheck,
 	}
 }
 
@@ -838,21 +846,43 @@ func grantCmd(ctx context.Context, c *cmd, args []string) error {
 	var prefixes multi
 	c.fs.Var(&prefixes, "prefix", "a prefix the member may use, as PREFIX or PREFIX,MAX with the longest prefix a route may name; give it once for each")
 	role := c.fs.String("role", "member", "member, or border for a gateway that also carries between two peered networks")
-	as := c.fs.Uint64("as", 0, "the member's private AS number, for origin validation at stock routers (0 = none)")
+	as := c.fs.Uint64("as", 0, "the member's AS number (0 = none): a private one for origin validation at stock routers, or with -evidence-kind 2 or 3 the one the evidence binds")
 	site := c.fs.String("site", "", "the site the member's gateway belongs to, 1 to 32 bytes: the one site its routes may name (none = its routes name no site)")
+	evKind := c.fs.Uint64("evidence-kind", 1, "1, the owner's word; 2, a binding and its RPKI Signed Checklist (-evidence); 3, origin validation of -as and the prefixes")
+	evFile := c.fs.String("evidence", "", "kind 2 evidence: the framed binding and RSC (bvpc evidence frame), a file of bytes or hex")
 	if err := c.parse(args); err != nil {
 		return err
 	}
 	if len(*site) > vrec.MaxSite {
 		return usagef("-site is at most %d bytes", vrec.MaxSite)
 	}
-	a := grantArgs{Role: *role, AS: *as, Site: *site}
+	if *evKind < 1 || *evKind > 3 {
+		return usagef("-evidence-kind is 1, 2 or 3")
+	}
+	a := grantArgs{Role: *role, AS: *as, Site: *site, EvidenceKind: uint8(*evKind)} //nolint:gosec // 1 to 3
 	var err error
 	if a.Member, err = parseKey(*member, "-member"); err != nil {
 		return usagef("%v", err)
 	}
 	if a.Prefixes, err = parsePrefixes(prefixes, true); err != nil {
 		return usagef("%v", err)
+	}
+	if (*evKind == 2) != (*evFile != "") {
+		return usagef("-evidence goes with -evidence-kind 2, and only with it")
+	}
+	if *evFile != "" {
+		if a.Evidence, err = readBinary(*evFile); err != nil {
+			return err
+		}
+		// The form and the match to this grant, before anything is signed.
+		// The validators' verdict is the holder's to ask.
+		k, err := evidence.ParseKind2(a.Evidence)
+		if err != nil {
+			return usagef("-evidence: %v", err)
+		}
+		if err := k.Match(evidence.Claim{Key: a.Member, AS: uint32(min(*as, 1<<32-1)), HasAS: *as != 0, Prefixes: a.Prefixes}, time.Now()); err != nil { //nolint:gosec // bounded
+			return usagef("-evidence: %v", err)
+		}
 	}
 	n, h, view, err := c.signer(ctx, false)
 	if err != nil {

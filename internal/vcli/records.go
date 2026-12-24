@@ -149,11 +149,32 @@ type grantArgs struct {
 	AS uint64
 	// Site is the site the member's gateway belongs to; empty is none.
 	Site string
+	// EvidenceKind is 1 (the owner's word, the default), 2 (a binding and
+	// its RSC, in Evidence) or 3 (origin validation).
+	EvidenceKind uint8
+	Evidence     []byte
 }
 
 // buildGrant is the owner's grant to one member.
 func buildGrant(network [32]byte, a grantArgs, seq, exp uint64) (*vrec.Grant, error) {
 	g := &vrec.Grant{Network: network, Member: a.Member, Prefixes: a.Prefixes, Evidence: vrec.EvidenceGrant, Site: []byte(a.Site), Expiry: exp, Sequence: seq}
+	switch a.EvidenceKind {
+	case 0, vrec.EvidenceGrant:
+		if len(a.Evidence) != 0 {
+			return nil, errors.New("evidence bytes go with evidence kind 2")
+		}
+	case vrec.EvidenceAttestation, vrec.EvidenceOrigin:
+		if a.AS == 0 || a.AS > 1<<32-1 {
+			return nil, fmt.Errorf("evidence kind %d needs an AS number", a.EvidenceKind)
+		}
+		if (a.EvidenceKind == vrec.EvidenceAttestation) != (len(a.Evidence) != 0) {
+			return nil, errors.New("evidence kind 2 needs evidence bytes, kind 3 takes none")
+		}
+		g.Evidence, g.EvidenceData = a.EvidenceKind, a.Evidence
+		g.AS, g.HasAS = uint32(a.AS), true
+	default:
+		return nil, fmt.Errorf("evidence kind %d: 1, 2 or 3", a.EvidenceKind)
+	}
 	switch a.Role {
 	case "member", "":
 		g.Role = vrec.RoleGateway
@@ -162,7 +183,7 @@ func buildGrant(network [32]byte, a grantArgs, seq, exp uint64) (*vrec.Grant, er
 	default:
 		return nil, fmt.Errorf("role %q: member or border", a.Role)
 	}
-	if a.AS != 0 {
+	if a.AS != 0 && !g.HasAS {
 		if a.AS > 1<<32-1 || !privateAS(uint32(a.AS)) {
 			return nil, fmt.Errorf("AS number %d is not a private one (64512 to 65534, 4200000000 to 4294967294)", a.AS)
 		}
