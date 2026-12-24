@@ -148,10 +148,11 @@ func TestCollectChecksEveryCarrier(t *testing.T) {
 	if rep.Mark == 0 || rep.Host != "feedfacefeedface" || rep.Incomplete || rep.Err != nil {
 		t.Fatalf("the report is %+v", rep)
 	}
-	// A stamp under the client's own floor: nothing passes.
+	// A stamp under the client's own floor: nothing passes, and the two
+	// routes stop at the grant that is then not held.
 	w.c.MinValue = 2
 	v = w.collect(t, url)
-	if len(v.Names) != 0 || v.Hosts[0].Refused["stamp_value"] != 6 {
+	if len(v.Names) != 0 || v.Hosts[0].Refused["stamp_value"] != 4 || v.Hosts[0].Refused[vrec.ReasonAuthority] != 2 {
 		t.Fatalf("with a floor of 2 sat the view holds %d names: %+v", len(v.Names), v.Hosts[0].Refused)
 	}
 	// Headers that do not hold the ownership proof's block: no view.

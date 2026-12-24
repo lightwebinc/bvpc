@@ -2,6 +2,7 @@ package vmod
 
 import (
 	"context"
+	"github.com/bsv-blockchain/go-sdk/transaction"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -139,5 +140,16 @@ func TestClientPages(t *testing.T) {
 	c.MaxPages = 2
 	if _, _, err := c.All(context.Background(), r.serve(), q); err == nil {
 		t.Fatal("a host that answers past the page bound was followed")
+	}
+	// The read ends at the host's mark when it began, not at the highest
+	// mark answered: a record the host dropped moved the mark on.
+	tx, _ := transaction.NewTransactionFromBEEF(items[4].Proof)
+	if err := r.m.LS.OutputEvicted(context.Background(), &transaction.Outpoint{Txid: *tx.TxID()}); err != nil {
+		t.Fatal(err)
+	}
+	c.MaxPages = 0
+	items, last, err = c.All(context.Background(), r.serve(), q)
+	if err != nil || len(items) != 4 || last.Mark != 6 {
+		t.Fatalf("after a drop: %d records, mark %d, %v", len(items), last.Mark, err)
 	}
 }

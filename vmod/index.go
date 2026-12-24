@@ -399,6 +399,13 @@ func (x *Index) Host() string {
 	return x.host
 }
 
+// Mark is the mark of the last change.
+func (x *Index) Mark() uint64 {
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+	return x.mark
+}
+
 // place puts an entry under its name, at the end of its network's list:
 // its mark is the highest.
 func (x *Index) place(e *entry) {

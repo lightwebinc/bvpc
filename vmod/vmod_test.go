@@ -228,6 +228,10 @@ func TestRefusals(t *testing.T) {
 	unproven := vtest.NewParty(t, 0x32, 104)
 	r.tracker.Roots[103] = vtest.Tracker(stranger).Roots[103]
 
+	// The gateway's grant is held: a route of a key with none stops
+	// before any of these checks.
+	r.must(r.owner.Carry(t, r.grant(2, vtest.Later)))
+
 	// A forged signature: the envelope's last signature byte is changed,
 	// and the gateway carries it on a stamp of its own.
 	forged := r.gw.Envelope(t, r.route("2001:db8:a:1::/64", 1, vtest.Later))
@@ -252,7 +256,6 @@ func TestRefusals(t *testing.T) {
 	r.refused("unproven sheet", unproven.Carry(t, r.route("2001:db8:a:1::/64", 1, vtest.Later)), "stamp_bump", true)
 
 	// Sequence.
-	r.must(r.owner.Carry(t, r.grant(2, vtest.Later)))
 	r.refused("lower sequence", r.owner.Carry(t, r.grant(1, vtest.Later)), vrec.ReasonSequence, false)
 	r.refused("different record", r.owner.Carry(t, r.grant(2, vtest.Later+1)), vrec.ReasonDifferent, false)
 
@@ -800,6 +803,11 @@ func TestRestart(t *testing.T) {
 	}
 	// The owner's records come first: the grant, the restored network
 	// record, then the withdrawn route.
+	// The read's top moved with the restored record.
+	if before[1].ctx.Top != 3 || after[2].ctx.Top != 4 {
+		t.Fatalf("the reads end at %d and %d, want 3 and 4", before[1].ctx.Top, after[2].ctx.Top)
+	}
+	before[1].ctx.Top, after[2].ctx.Top = 0, 0
 	if after[0].ctx != before[0].ctx || after[2].ctx != before[1].ctx || !after[2].ctx.Withdrawn {
 		t.Fatalf("the changes came back as %+v, were %+v", after, before)
 	}
@@ -938,5 +946,232 @@ func TestTermsRoute(t *testing.T) {
 	_ = res.Body.Close()
 	if res.StatusCode != 404 {
 		t.Fatalf("a host that prices nothing answered its terms with %d", res.StatusCode)
+	}
+}
+
+// TestStrangersExpiredRoutes: a route record that has already expired, from
+// a key the owner never granted, is refused for now like any other and
+// leaves no name and no floor, and its stamp and the headers are not
+// looked at.
+func TestStrangersExpiredRoutes(t *testing.T) {
+	r := newRig(t)
+	for i := range 50 {
+		// No header proves the stranger's sheet: the refusal comes first.
+		k := vtest.NewParty(t, byte(0x60+i), uint32(300+i))
+		r.refused("an expired route of a key with no grant", k.Carry(t, vtest.Route(r.net.ID, k.ID, "2001:db8:a:1::/64", 1, vtest.Past)), vrec.ReasonAuthority, true)
+	}
+	names, stored, _ := r.m.LS.Index.Counts(r.now)
+	if names != 0 || stored != 0 || len(r.st.outs) != 0 || len(r.seen.m) != 0 || len(r.m.LS.stamps.reserved) != 0 || r.m.LS.Index.Mark() != 0 {
+		t.Fatalf("the host keeps %d names, %d records, %d outputs", names, stored, len(r.st.outs))
+	}
+	// With its grant held, a gateway's withdrawal is taken.
+	r.must(r.owner.Carry(t, r.grant(1, vtest.Later)))
+	r.must(r.gw.Carry(t, r.route("2001:db8:a:1::/64", 1, vtest.Past)))
+	if names, _, _ := r.m.LS.Index.Counts(r.now); names != 2 {
+		t.Fatalf("the host keeps %d names, want 2", names)
+	}
+}
+
+// TestSameAgainNeedsAuthority: the record held for a name whose carrier
+// the host dropped is stored again only with the authority a new route
+// needs.
+func TestSameAgainNeedsAuthority(t *testing.T) {
+	r := newRig(t)
+	r.must(r.owner.Carry(t, r.grant(1, vtest.Later)))
+	env := r.gw.Envelope(t, r.route("2001:db8:a:1::/64", 1, vtest.Later))
+	first := r.gw.CarryEnvelope(t, env)
+	r.must(first)
+	tx, _ := transaction.NewTransactionFromBEEF(first)
+	if err := r.m.LS.OutputEvicted(context.Background(), &transaction.Outpoint{Txid: *tx.TxID()}); err != nil {
+		t.Fatal(err)
+	}
+	// The grant now covers another prefix.
+	r.must(r.owner.Carry(t, vtest.Grant(r.net.ID, r.gw.ID, "2001:db8:b::/48", 64, 2, vtest.Later)))
+	r.refused("the same route outside its grant", r.gw.CarryEnvelope(t, env), vrec.ReasonAuthority, false)
+	if _, stored, _ := r.m.LS.Index.Counts(r.now); stored != 1 {
+		t.Fatalf("%d records stored, want the grant alone", stored)
+	}
+}
+
+// admitOnly is the manager's decision with nothing stored: the engine has
+// not stored the carrier yet, or never does.
+func (r *rig) admitOnly(tm *TopicManager, proof []byte) error {
+	_, err := tm.Admit(context.Background(), proof)
+	return err
+}
+
+// TestReservations: a stamp held for a carrier that passed is held until
+// the carrier is stored, is refused, or ReserveFor has gone by; and a
+// submission releases only what it reserved itself.
+func TestReservations(t *testing.T) {
+	owner := vtest.NewParty(t, 0x11, 101)
+	gw := vtest.NewParty(t, 0x21, 102)
+	one, two := vtest.NewNet(t, owner, 1, 100), vtest.NewNet(t, owner, 2, 99)
+	r := newRigOf(t, owner, gw, one)
+	n2, err := NewNetwork(two.Topic, two.Proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.cfg.Networks = append(r.cfg.Networks, n2)
+	r.tracker = vtest.Tracker(owner, gw, one, two)
+	r.mount(r.tracker)
+	tm1 := r.tm()
+	tm2 := r.m.Module.Topics[n2.Carry].(*TopicManager)
+	wantNotYet := func(name string, err error) {
+		t.Helper()
+		var ref *Refused
+		if !errors.As(err, &ref) || !ref.NotYet {
+			t.Fatalf("%s: got %v, want a refusal for now", name, err)
+		}
+	}
+
+	// A passes on network one and is not stored yet. Sent to network
+	// two it is refused, and that must not free A's stamp for B.
+	a := owner.CarryOn(t, owner.Envelope(t, vtest.Grant(one.ID, gw.ID, "2001:db8:a::/48", 64, 1, vtest.Later)), 7)
+	b := owner.CarryOn(t, owner.Envelope(t, vtest.Grant(one.ID, gw.ID, "2001:db8:a::/48", 64, 2, vtest.Later)), 7)
+	if err := r.admitOnly(tm1, a); err != nil {
+		t.Fatal(err)
+	}
+	var ref *Refused
+	if err := r.admitOnly(tm2, a); !errors.As(err, &ref) || ref.Reason != vrec.ReasonNetwork {
+		t.Fatalf("A on the other network: %v", err)
+	}
+	wantNotYet("B on A's stamp after A was refused elsewhere", r.admitOnly(tm1, b))
+	// A again, while it holds its stamp, passes.
+	if err := r.admitOnly(tm1, a); err != nil {
+		t.Fatal(err)
+	}
+	// The engine never stored A: after ReserveFor the stamp is B's, and A
+	// stored late is left out.
+	r.now = r.now.Add(ReserveFor)
+	r.must(b)
+	if err := r.m.LS.take(context.Background(), r.m.LS.carry[tm1.Topic], a); err != nil {
+		t.Fatal(err)
+	}
+	if h := r.m.LS.Index.Held(vrec.Name{Network: one.ID, Kind: vrec.KindGrant, Subject: gw.ID}); h == nil || h.Sequence != 2 || r.m.LS.Index.Mark() != 1 {
+		t.Fatalf("the name holds %+v", h)
+	}
+
+	// C passes and holds stamp 8, and loses its name to D before it is
+	// stored: the index refuses C, and its stamp is free at once for E.
+	c := owner.CarryOn(t, owner.Envelope(t, vtest.Grant(one.ID, gw.ID, "2001:db8:a::/48", 64, 3, vtest.Later)), 8)
+	if err := r.admitOnly(tm1, c); err != nil {
+		t.Fatal(err)
+	}
+	r.must(owner.CarryOn(t, owner.Envelope(t, vtest.Grant(one.ID, gw.ID, "2001:db8:a::/48", 64, 4, vtest.Later)), 9))
+	e := owner.CarryOn(t, owner.Envelope(t, vtest.Grant(one.ID, gw.ID, "2001:db8:a::/48", 64, 5, vtest.Later)), 8)
+	wantNotYet("E while C holds the stamp", r.admitOnly(tm1, e))
+	if err := r.m.LS.take(context.Background(), r.m.LS.carry[tm1.Topic], c); err != nil {
+		t.Fatal(err)
+	}
+	r.must(e)
+	if len(r.m.LS.stamps.reserved) != 0 {
+		t.Fatalf("%d stamps are still reserved", len(r.m.LS.stamps.reserved))
+	}
+}
+
+// TestReadTop: a record that changes while a read is paged is not in the
+// read, and a read of changes after the read's top gives it.
+func TestReadTop(t *testing.T) {
+	r := newRig(t)
+	var gws []*vtest.Party
+	for i := range 3 {
+		gw := vtest.NewParty(t, byte(0x40+i), uint32(110+i))
+		r.tracker.Roots[gw.Height] = vtest.Tracker(gw).Roots[gw.Height]
+		gws = append(gws, gw)
+		r.must(r.owner.Carry(t, vtest.Grant(r.net.ID, gw.ID, "2001:db8:a::/48", 64, 1, vtest.Later)))
+	}
+	for _, gw := range gws {
+		r.must(gw.Carry(t, vtest.Route(r.net.ID, gw.ID, "2001:db8:a:1::/64", 1, vtest.Later)))
+	}
+	q := r.question(vlook.QChanges)
+	q.Limit = 2
+	got := r.ask(q)
+	last := got[len(got)-1].ctx
+	if last.Top != 6 || !last.More {
+		t.Fatalf("the first page ends as %+v", last)
+	}
+	// A grant arrives in the class the read has already passed.
+	late := vtest.NewParty(t, 0x50, 120)
+	r.must(r.owner.Carry(t, vtest.Grant(r.net.ID, late.ID, "2001:db8:a::/48", 64, 1, vtest.Later)))
+	seen := len(got)
+	for last.More {
+		q.Cursor, q.Host = last.Next, last.Host
+		got = r.ask(q)
+		for _, a := range got {
+			if a.ctx.Mark > 6 {
+				t.Fatalf("the read answers mark %d, past its top", a.ctx.Mark)
+			}
+		}
+		seen += len(got)
+		last = got[len(got)-1].ctx
+	}
+	if seen != 6 || last.Top != 6 {
+		t.Fatalf("the read gave %d records and ends as %+v", seen, last)
+	}
+	q = r.question(vlook.QChanges)
+	q.After, q.Host = last.Top, last.Host
+	if got = r.ask(q); len(got) != 1 || got[0].ctx.Mark != 7 || got[0].ctx.Top != 7 {
+		t.Fatalf("the changes after the top are %+v", got)
+	}
+}
+
+// padded is a store whose carriers come back with their BEEF made longer.
+type padded struct {
+	*store
+	pad int
+}
+
+func (p *padded) FindOutput(ctx context.Context, o *transaction.Outpoint, topic string) (*bmodule.Output, error) {
+	got, err := p.store.FindOutput(ctx, o, topic)
+	if got == nil || err != nil {
+		return got, err
+	}
+	c := *got
+	c.Beef = append(append([]byte{}, got.Beef...), make([]byte, p.pad)...)
+	return &c, nil
+}
+
+// TestAnswerBytes: an answer stops at vlook.MaxAnswerBytes of BEEF and
+// says there is more.
+func TestAnswerBytes(t *testing.T) {
+	r := newRig(t)
+	for i := range 6 {
+		gw := vtest.NewParty(t, byte(0x40+i), uint32(110+i))
+		r.must(r.owner.Carry(t, vtest.Grant(r.net.ID, gw.ID, "2001:db8:a::/48", 64, 1, vtest.Later)))
+	}
+	r.m.LS.mu.Lock()
+	r.m.LS.storage = &padded{r.st, 1 << 20}
+	r.m.LS.mu.Unlock()
+	q := r.question(vlook.QRecords)
+	total := 0
+	for page := 0; ; page++ {
+		raw, _ := json.Marshal(q)
+		outs, err := r.m.LS.Answer(context.Background(), vrec.LookupService, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		size := 0
+		for _, o := range outs {
+			size += len(o.Beef)
+		}
+		var last vlook.Context
+		if err := json.Unmarshal(outs[len(outs)-1].Context, &last); err != nil {
+			t.Fatal(err)
+		}
+		total += len(outs)
+		if size > vlook.MaxAnswerBytes {
+			t.Fatalf("page %d holds %d bytes of BEEF", page, size)
+		}
+		if !last.More {
+			break
+		}
+		if len(outs) != 3 || page > 1 {
+			t.Fatalf("page %d holds %d records", page, len(outs))
+		}
+		q.Cursor, q.Host = last.Next, last.Host
+	}
+	if total != 6 {
+		t.Fatalf("the pages hold %d records, want 6", total)
 	}
 }
