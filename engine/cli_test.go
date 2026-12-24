@@ -240,6 +240,11 @@ func TestCommand(t *testing.T) {
 	if out, _ = bvpc(t, 0, with(both, "show")...); !strings.Contains(out, "routes waiting for their authority (1):") {
 		t.Fatalf("show with a waiting route:\n%s", out)
 	}
+	// Withdrawals and a waiting route are not refusals: both hosts still
+	// verify.
+	if out, _ = bvpc(t, 0, with(both, "verify")...); strings.Count(out, "good ") != 2 {
+		t.Fatalf("verify after the withdrawals said: %s", out)
+	}
 }
 
 // bgwVerify runs bgateway's own bgw-site grants verify on an exported

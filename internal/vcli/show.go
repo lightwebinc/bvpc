@@ -19,7 +19,7 @@ import (
 func prefixText(ps []vrec.Prefix, withMax bool) string {
 	out := make([]string, len(ps))
 	for i, p := range ps {
-		out[i] = p.Prefix.String()
+		out[i] = p.String()
 		if withMax {
 			out[i] += fmt.Sprintf(" (to /%d)", p.MaxLen)
 		}
@@ -57,14 +57,14 @@ func describe(w io.Writer, k *vlook.Kept) {
 		if r.ClearTopic {
 			clearTopic = "clear topic allowed"
 		}
-		fmt.Fprintf(w, "  network record: %s\n    control topic %s\n    group %s %x %x\n    inner size limit %d, period %ds, %s, prefix derivation %d\n",
+		say(w, "  network record: %s\n    control topic %s\n    group %s %x %x\n    inner size limit %d, period %ds, %s, prefix derivation %d\n",
 			head, r.ControlTopic, r.Group.Hall, r.Group.Origin, r.Group.ID, r.SizeLimit, r.Period, clearTopic, r.Derivation)
 	case *vrec.Grant:
 		as := "no AS number"
 		if r.HasAS {
 			as = fmt.Sprintf("AS %d", r.AS)
 		}
-		fmt.Fprintf(w, "  grant to %x: %s, %s, %s\n    %s\n", r.Member, roleText(r.Role), as, head, prefixText(r.Prefixes, true))
+		say(w, "  grant to %x: %s, %s, %s\n    %s\n", r.Member, roleText(r.Role), as, head, prefixText(r.Prefixes, true))
 	case *vrec.Route:
 		at := make([]string, len(r.Locators))
 		for i, l := range r.Locators {
@@ -74,14 +74,14 @@ func describe(w io.Writer, k *vlook.Kept) {
 		if k.Name.Authority == vrec.EvidencePeering {
 			by = fmt.Sprintf("for peer %x", k.Name.Peer)
 		}
-		fmt.Fprintf(w, "  route of %x %s: site %q, preference %d, %s\n    %s at %s\n", r.Gateway, by, r.Site, r.Preference, head,
+		say(w, "  route of %x %s: site %q, preference %d, %s\n    %s at %s\n", r.Gateway, by, r.Site, r.Preference, head,
 			prefixText(r.Prefixes, false), strings.Join(at, ", "))
 	case *vrec.Peering:
 		bs := make([]string, len(r.Borders))
 		for i, b := range r.Borders {
 			bs[i] = fmt.Sprintf("%x", b)
 		}
-		fmt.Fprintf(w, "  peering with %x: %s\n    imports %s\n    borders %s\n", r.Peer, head, prefixText(r.Import, true), strings.Join(bs, ", "))
+		say(w, "  peering with %x: %s\n    imports %s\n    borders %s\n", r.Peer, head, prefixText(r.Import, true), strings.Join(bs, ", "))
 	}
 }
 
@@ -121,7 +121,7 @@ func showCmd(ctx context.Context, c *cmd, args []string) error {
 		return err
 	}
 	w := c.stdout
-	fmt.Fprintf(w, "network %s\n  id %x, owner %x, carried as %s\n", n.topic, n.id, all.Owner, vrec.CarryName(n.id))
+	say(w, "network %s\n  id %x, owner %x, carried as %s\n", n.topic, n.id, all.Owner, vrec.CarryName(n.id))
 	sections := map[string][]*vlook.Kept{}
 	for _, name := range sorted(all) {
 		k := all.Names[name]
@@ -136,42 +136,42 @@ func showCmd(ctx context.Context, c *cmd, args []string) error {
 			sections["force"] = append(sections["force"], k)
 		}
 	}
-	fmt.Fprintf(w, "in force (%d):\n", len(sections["force"]))
+	say(w, "in force (%d):\n", len(sections["force"]))
 	for _, k := range sections["force"] {
 		describe(w, k)
 	}
-	fmt.Fprintf(w, "routes waiting for their authority (%d):\n", len(sections["waiting"]))
+	say(w, "routes waiting for their authority (%d):\n", len(sections["waiting"]))
 	for _, k := range sections["waiting"] {
 		describe(w, k)
 	}
 	for _, s := range []string{"withdrawn", "expired"} {
-		fmt.Fprintf(w, "%s (%d):\n", s, len(sections[s]))
+		say(w, "%s (%d):\n", s, len(sections[s]))
 		for _, k := range sections[s] {
-			fmt.Fprintf(w, "  %s, sequence %d\n", nameText(k.Name), k.Held.Sequence)
+			say(w, "  %s, sequence %d\n", nameText(k.Name), k.Held.Sequence)
 		}
 	}
-	fmt.Fprintf(w, "hosts (%d):\n", len(n.hosts))
+	say(w, "hosts (%d):\n", len(n.hosts))
 	each := map[string]*vlook.View{}
 	for _, rep := range all.Hosts {
 		if rep.Err != nil {
-			fmt.Fprintf(w, "  %s: no answer: %v\n", rep.Base, rep.Err)
+			say(w, "  %s: no answer: %v\n", rep.Base, rep.Err)
 			continue
 		}
-		fmt.Fprintf(w, "  %s: %d records", rep.Base, rep.Records)
+		say(w, "  %s: %d records", rep.Base, rep.Records)
 		if v, err := n.view(ctx, []string{rep.Base}); err == nil {
 			each[rep.Base] = v
 			// Asked alone, a host's own refusals show: asked after
 			// another, a record it is behind on is refused as lower.
 			for _, r := range refusals(v.Hosts[0].Refused) {
-				fmt.Fprintf(w, ", %s", r)
+				say(w, ", %s", r)
 			}
 		}
-		fmt.Fprintln(w)
+		say(w, "\n")
 	}
 	diff := differences(all, each, n.hosts)
-	fmt.Fprintf(w, "differences between hosts (%d):\n", len(diff))
+	say(w, "differences between hosts (%d):\n", len(diff))
 	for _, d := range diff {
-		fmt.Fprintf(w, "  %s\n", d)
+		say(w, "  %s\n", d)
 	}
 	return nil
 }
@@ -252,7 +252,7 @@ func verifyCmd(ctx context.Context, c *cmd, args []string) error {
 		for _, base := range n.hosts {
 			v, err := n.view(ctx, []string{base})
 			if err != nil {
-				fmt.Fprintf(c.stdout, "refused %s: no answer: %v\n", base, err)
+				say(c.stdout, "refused %s: no answer: %v\n", base, err)
 				bad++
 				continue
 			}
@@ -262,11 +262,11 @@ func verifyCmd(ctx context.Context, c *cmd, args []string) error {
 				k += r
 			}
 			if k > 0 {
-				fmt.Fprintf(c.stdout, "refused %s: %d of %d records: %s\n", base, k, rep.Records, strings.Join(refusals(rep.Refused), ", "))
+				say(c.stdout, "refused %s: %d of %d records: %s\n", base, k, rep.Records, strings.Join(refusals(rep.Refused), ", "))
 				bad++
 				continue
 			}
-			fmt.Fprintf(c.stdout, "good %s: %d records, each checked against headers and the owner %x\n", base, rep.Records, v.Owner)
+			say(c.stdout, "good %s: %d records, each checked against headers and the owner %x\n", base, rep.Records, v.Owner)
 		}
 		if view, err = n.view(ctx, n.hosts); err != nil {
 			return err
@@ -292,7 +292,7 @@ func verifyCmd(ctx context.Context, c *cmd, args []string) error {
 			if reason == "" {
 				reason = "error"
 			}
-			fmt.Fprintf(c.stdout, "refused %s: %s: %v\n", path, reason, err)
+			say(c.stdout, "refused %s: %s: %v\n", path, reason, err)
 			bad++
 			continue
 		}
@@ -301,7 +301,7 @@ func verifyCmd(ctx context.Context, c *cmd, args []string) error {
 		if got.Waiting {
 			note = ", waiting for its authority"
 		}
-		fmt.Fprintf(c.stdout, "good %s: %s, sequence %d, until %s: %s%s\n", path, nameText(got.Name), got.Held.Sequence,
+		say(c.stdout, "good %s: %s, sequence %d, until %s: %s%s\n", path, nameText(got.Name), got.Held.Sequence,
 			when(vrec.ExpiryOf(got.Record)), got.Decision, note)
 	}
 	if bad > 0 {
@@ -348,7 +348,7 @@ func exportStatic(ctx context.Context, c *cmd, args []string) error {
 	}
 	t, left := staticTable(n.id, view.Grants(), view.Routes(), seq, uint64(n.now.Unix()), exp) //nolint:gosec // after 1970
 	for _, l := range left {
-		fmt.Fprintf(c.stderr, "bvpc: left out: %s\n", l)
+		say(c.stderr, "bvpc: left out: %s\n", l)
 	}
 	file, err := vrec.SignTable(ctx, h.w, originator, t)
 	if err != nil {
@@ -360,7 +360,7 @@ func exportStatic(ctx context.Context, c *cmd, args []string) error {
 	if err := os.WriteFile(c.out, file, 0o644); err != nil { //nolint:gosec // a public file
 		return err
 	}
-	fmt.Fprintf(c.stdout, "signed by the owner %x: sequence %d, %d grants, %d routes, %d bytes, until %s\n", h.id, seq, len(t.Grants), len(t.Routes), len(file), when(exp))
+	say(c.stdout, "signed by the owner %x: sequence %d, %d grants, %d routes, %d bytes, until %s\n", h.id, seq, len(t.Grants), len(t.Routes), len(file), when(exp))
 	return nil
 }
 
@@ -383,7 +383,7 @@ func exportAssertions(ctx context.Context, c *cmd, args []string) error {
 		return err
 	}
 	for _, s := range skipped {
-		fmt.Fprintf(c.stderr, "bvpc: not exported: %s\n", s)
+		say(c.stderr, "bvpc: not exported: %s\n", s)
 	}
 	var check any
 	if err := json.Unmarshal(file, &check); err != nil {

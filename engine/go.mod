@@ -3,6 +3,7 @@ module github.com/lightwebinc/bvpc/engine
 go 1.27.4
 
 require (
+	github.com/bsv-blockchain/go-sdk v1.7.12
 	github.com/lightwebinc/bcommon v0.69.0
 	github.com/lightwebinc/bvpc v0.0.0
 	github.com/lightwebinc/overlay-engine v0.40.1
@@ -14,7 +15,6 @@ require (
 	github.com/RaduBerinde/btreemap v0.0.0-20250419174037-3d62b7205d54 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bsv-blockchain/go-overlay-services v1.3.12 // indirect
-	github.com/bsv-blockchain/go-sdk v1.7.12 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cockroachdb/crlib v0.0.0-20241112164430-1264a2edc35b // indirect
 	github.com/cockroachdb/errors v1.11.3 // indirect

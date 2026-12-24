@@ -49,7 +49,7 @@ func assertions(network [32]byte, grants []*vrec.Grant) (file []byte, skipped []
 		}
 		for _, p := range g.Prefixes {
 			s.LocallyAddedAssertions.PrefixAssertions = append(s.LocallyAddedAssertions.PrefixAssertions, assertion{
-				ASN: g.AS, Prefix: p.Prefix.String(), MaxPrefixLength: p.MaxLen,
+				ASN: g.AS, Prefix: p.String(), MaxPrefixLength: p.MaxLen,
 				Comment: fmt.Sprintf("bvpc network %x, grant to %x, sequence %d", network[:8], g.Member[:8], g.Sequence),
 			})
 		}

@@ -55,6 +55,10 @@ NETWORK is: -topic NAME -topic-proof FILE -headers SOURCE -host URL [-host URL]
 Each command prints its flags with -h. docs/command.md describes them all.
 `
 
+// say prints a line of the command's output. A write that fails (a closed
+// pipe) has nowhere to be reported.
+func say(w io.Writer, format string, args ...any) { _, _ = fmt.Fprintf(w, format, args...) }
+
 // maxFile bounds a file this command reads.
 const maxFile = 4 << 20
 
@@ -222,12 +226,12 @@ func (n *net) submit(ctx context.Context, proof []byte, stdout io.Writer) error 
 		res, err := (&publish.Facade{Base: base}).Submit(ctx, vrec.CarryName(n.id), proof)
 		switch {
 		case err != nil:
-			fmt.Fprintf(stdout, "  %s: refused: %v\n", base, err)
+			say(stdout, "  %s: refused: %v\n", base, err)
 			failed = append(failed, base)
 		case res.Duplicate:
-			fmt.Fprintf(stdout, "  %s: already held\n", base)
+			say(stdout, "  %s: already held\n", base)
 		default:
-			fmt.Fprintf(stdout, "  %s: taken\n", base)
+			say(stdout, "  %s: taken\n", base)
 		}
 	}
 	if len(failed) > 0 {
@@ -248,7 +252,7 @@ func (c *cmd) issue(ctx context.Context, n *net, h *home, view *vlook.View, name
 			return errors.New("-renew needs a -host: it reads the record in force")
 		}
 		if k := view.Names[name]; k != nil && !k.Withdrawn && vrec.ExpiryOf(k.Record) > uint64(n.now.Add(c.life/2).Unix()) { //nolint:gosec // after 1970
-			fmt.Fprintf(c.stdout, "%s: in force until %s, not yet at half its life: nothing issued\n", nameText(name), when(vrec.ExpiryOf(k.Record)))
+			say(c.stdout, "%s: in force until %s, not yet at half its life: nothing issued\n", nameText(name), when(vrec.ExpiryOf(k.Record)))
 			return nil
 		}
 	}
@@ -302,7 +306,7 @@ func (c *cmd) issue(ctx context.Context, n *net, h *home, view *vlook.View, name
 	if !vrec.Live(rec, n.now) {
 		what = "withdrawn"
 	}
-	fmt.Fprintf(c.stdout, "%s: %s by %x, sequence %d, until %s, on stamp %s.%d (%d stamps left)\n",
+	say(c.stdout, "%s: %s by %x, sequence %d, until %s, on stamp %s.%d (%d stamps left)\n",
 		nameText(name), what, h.id, seq, when(vrec.ExpiryOf(rec)), sheet.TxID(), vout, h.stampsLeft())
 	return n.submit(ctx, proof, c.stdout)
 }
@@ -346,7 +350,7 @@ func (c *cmd) withdraw(ctx context.Context, n *net, h *home, name vrec.Name) err
 		return fmt.Errorf("no host holds a %s: nothing to withdraw", nameText(name))
 	}
 	if k.Withdrawn {
-		fmt.Fprintf(c.stdout, "%s: already withdrawn at sequence %d\n", nameText(name), k.Held.Sequence)
+		say(c.stdout, "%s: already withdrawn at sequence %d\n", nameText(name), k.Held.Sequence)
 		return nil
 	}
 	c.renew = false
@@ -370,7 +374,7 @@ func peerID(s string) ([32]byte, error) {
 // 2 for a command line it does not read.
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		fmt.Fprint(stderr, usage)
+		say(stderr, "%s", usage)
 		return 2
 	}
 	name, rest := args[0], args[1:]
@@ -380,7 +384,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	run, ok := commands[name]
 	if !ok {
-		fmt.Fprintf(stderr, "bvpc: unknown command %q\n\n%s", name, usage)
+		say(stderr, "bvpc: unknown command %q\n\n%s", name, usage)
 		return 2
 	}
 	c := newCmd(name, stdout, stderr)
@@ -391,10 +395,10 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case errors.Is(err, flag.ErrHelp):
 		return 0
 	case errors.Is(err, errUsage):
-		fmt.Fprintf(stderr, "bvpc %s: %v\n", name, err)
+		say(stderr, "bvpc %s: %v\n", name, err)
 		return 2
 	}
-	fmt.Fprintf(stderr, "bvpc %s: %v\n", name, err)
+	say(stderr, "bvpc %s: %v\n", name, err)
 	return 1
 }
 
@@ -437,7 +441,7 @@ func homeInit(_ context.Context, c *cmd, args []string) error {
 		return err
 	}
 	defer h.Close()
-	fmt.Fprintf(c.stdout, "home %s: identity %x\n", h.dir, h.id)
+	say(c.stdout, "home %s: identity %x\n", h.dir, h.id)
 	return nil
 }
 
@@ -455,15 +459,15 @@ func homeShow(ctx context.Context, c *cmd, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.stdout, "home %s: identity %x, %d record stamps left\n", h.dir, h.id, h.stampsLeft())
-	fmt.Fprintf(c.stdout, "record stamp lock: %x\n", []byte(*lock))
+	say(c.stdout, "home %s: identity %x, %d record stamps left\n", h.dir, h.id, h.stampsLeft())
+	say(c.stdout, "record stamp lock: %x\n", []byte(*lock))
 	for i := range h.st.Sheets {
 		r := &h.st.Sheets[i]
 		state := fmt.Sprintf("mined at height %d", r.Height)
 		if r.Pending {
 			state = "sent, not mined yet"
 		}
-		fmt.Fprintf(c.stdout, "sheet %s: %d stamps of %d sat, %d used, %s\n", r.Txid, r.Outputs, r.Satoshis, r.Next, state)
+		say(c.stdout, "sheet %s: %d stamps of %d sat, %d used, %s\n", r.Txid, r.Outputs, r.Satoshis, r.Next, state)
 	}
 	return nil
 }
@@ -505,7 +509,7 @@ func sheetMint(ctx context.Context, c *cmd, args []string) error {
 		return usagef("-home, -asset and -settle are required")
 	}
 	n := node{asset: &nodeapi.Asset{Base: strings.TrimRight(*asset, "/")},
-		note: func(format string, a ...any) { fmt.Fprintf(c.stderr, "bvpc: "+format+"\n", a...) }}
+		note: func(format string, a ...any) { say(c.stderr, "bvpc: "+format+"\n", a...) }}
 	opt := publish.SettleOptions{RPCID: "bvpc", Asset: n.asset, Note: n.note}
 	var err error
 	if *auth != "" {
@@ -530,7 +534,7 @@ func sheetMint(ctx context.Context, c *cmd, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.stdout, "sheet %s: %d stamps of %d sat, mined at height %d; %d record stamps left\n", r.Txid, r.Outputs, r.Satoshis, r.Height, h.stampsLeft())
+	say(c.stdout, "sheet %s: %d stamps of %d sat, mined at height %d; %d record stamps left\n", r.Txid, r.Outputs, r.Satoshis, r.Height, h.stampsLeft())
 	return nil
 }
 
@@ -561,7 +565,7 @@ func sheetAdd(ctx context.Context, c *cmd, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.stdout, "sheet %s: %d stamps of %d sat, mined at height %d; %d record stamps left\n", r.Txid, r.Outputs, r.Satoshis, r.Height, h.stampsLeft())
+	say(c.stdout, "sheet %s: %d stamps of %d sat, mined at height %d; %d record stamps left\n", r.Txid, r.Outputs, r.Satoshis, r.Height, h.stampsLeft())
 	return nil
 }
 
@@ -665,7 +669,7 @@ func grantCmd(ctx context.Context, c *cmd, args []string) error {
 	if view != nil && a.AS != 0 {
 		for _, g := range view.Grants() {
 			if g.HasAS && uint64(g.AS) == a.AS && g.Member != a.Member {
-				fmt.Fprintf(c.stderr, "bvpc: note: AS number %d is also in the grant to %x; gateways of one site need different ones\n", a.AS, g.Member)
+				say(c.stderr, "bvpc: note: AS number %d is also in the grant to %x; gateways of one site need different ones\n", a.AS, g.Member)
 			}
 		}
 	}
@@ -763,7 +767,7 @@ func routePublish(ctx context.Context, c *cmd, args []string) error {
 			if !vrec.Pending(r, st) {
 				return nil, fmt.Errorf("a holder would refuse this route: %w", aerr)
 			}
-			fmt.Fprintf(c.stderr, "bvpc: note: the hosts do not hold what gives this route its authority yet; it waits until they do (%v)\n", aerr)
+			say(c.stderr, "bvpc: note: the hosts do not hold what gives this route its authority yet; it waits until they do (%v)\n", aerr)
 		}
 		return r, nil
 	})
@@ -831,7 +835,7 @@ func peerCmd(ctx context.Context, c *cmd, args []string) error {
 			border = border || (g.Member == k && g.Role == vrec.RoleBorder)
 		}
 		if !border {
-			fmt.Fprintf(c.stderr, "bvpc: note: %x holds no grant in force with the role border; its routes for the peer wait until it does\n", k)
+			say(c.stderr, "bvpc: note: %x holds no grant in force with the role border; its routes for the peer wait until it does\n", k)
 		}
 	}
 	return c.issue(ctx, n, h, view, vrec.Name{Network: n.id, Kind: vrec.KindPeering, Peer: id}, func(seq uint64) (vrec.Record, error) {
