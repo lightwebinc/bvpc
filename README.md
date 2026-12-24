@@ -1,9 +1,8 @@
 # bvpc
 
 > [!WARNING]
-> **Private, experimental software.** Nothing here is published, and no
-> format is frozen: every identifier may change before a record is first
-> published under it.
+> **Experimental software.** No format here is frozen: every identifier
+> may change before a record is first published under it.
 
 bvpc turns a virtual network from one signed file into signed records. The
 owner of a network and its gateways each sign small records, any overlay
@@ -48,7 +47,7 @@ sets it.
   carrier, the lookup's questions, the client, settings and metrics.
 
 - [docs/command.md](docs/command.md): the command, its homes and stamps,
-  every subcommand, the exports and the private overlay host.
+  every subcommand, the exports and the `bvpc-engine` overlay host.
 - [docs/stock-routers.md](docs/stock-routers.md): a validator cache and a
   stock BGP router fed from the assertion export, the policy, and what the
   rig measured.
@@ -56,3 +55,5 @@ sets it.
 ## License
 
 Apache License 2.0: see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Contributing: [CONTRIBUTING.md](CONTRIBUTING.md). Vulnerabilities:
+[SECURITY.md](SECURITY.md).

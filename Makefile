@@ -8,7 +8,7 @@ FUZZTIME ?= 30s
 
 all: vet test
 
-# The command and the private overlay host, into bin/.
+# The command and the bvpc-engine overlay host, into bin/.
 build:
 	$(GO) build -o bin/bvpc ./cmd/bvpc
 	cd engine && $(GO) build -o ../bin/bvpc-engine ./cmd/bvpc-engine

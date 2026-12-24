@@ -208,11 +208,9 @@ the router holds nothing for that table. A cache that is told to read its
 files again (`SIGHUP`) keeps its session, so a change of the export never
 needs this.
 
-## Where the tools differ from the design
+## Where the tools differ from what was expected
 
-The design is document F, section 6.8, and its questions Q15 and Q16.
-
-| The design says | The tool does |
+| What was expected | The tool does |
 |---|---|
 | A grant withdrawn: the router drops the route when its cache refreshes | the assertion leaves the router's table within the cache's refresh, and FRR 10.5.1 leaves the route installed until it is told to apply its policy again |
 | Cache changes reach routes already held only with soft reconfiguration on | no change reaches a held route by itself, with or without it. Once the router is told, both work: with it from the kept routes, without it by asking the gateway again |
