@@ -59,11 +59,10 @@ def aset(items):
 
 
 def mp(m):
-    """A map from small unsigned keys, written in key order."""
+    """A map from unsigned keys, in ascending order of the keys' encodings."""
     out = head(5, len(m))
-    for k in sorted(m):
-        assert 0 <= k < 24
-        out += u(k) + m[k]
+    for k, v in sorted((u(k), v) for k, v in m.items()):
+        out += k + v
     return out
 
 
@@ -211,6 +210,18 @@ def grant():
     })
 
 
+def grant_border():
+    """A grant with no AS number, an IPv4 prefix beside an IPv6 one, the
+    role border, and a key the format does not define (24, the first key
+    whose head takes two bytes), which a reader keeps."""
+    return mp({
+        0: bs(b"gwg\x01"), 1: bs(NET_X), 2: bs(PUB_B),
+        3: aset([prefix("192.0.2.0/24", 28), prefix("2001:db8:e::/48", 64)]),
+        4: u(2), 5: u(1), 6: bs(b""), 8: u(EXPIRY), 9: u(1),
+        24: bs(b"later"),
+    })
+
+
 def route():
     return mp({
         0: bs(b"gwo\x01"), 1: bs(NET_X), 2: bs(PUB_A),
@@ -255,6 +266,7 @@ def peering():
 # name, envelope kind, signer, body
 VECTORS = [
     ("grant", 2, OWNER, grant()),
+    ("grant-border", 2, OWNER, grant_border()),
     ("route", 3, GW_A, route()),
     ("route-peering", 3, GW_B, route_peering()),
     ("network", 4, OWNER, network()),

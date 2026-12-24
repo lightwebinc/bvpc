@@ -32,6 +32,7 @@ Every record is a deterministic CBOR map with unsigned integer keys
 | One encoding | Anything that is not the exact deterministic encoding of what it decodes to is refused: indefinite lengths, tags, floats, longer-than-needed heads, keys out of order, duplicate keys, trailing bytes |
 | Bounds first | The size of the whole record is checked before anything is decoded, and every list and byte string is held to its bound before anything is made from it |
 | Unknown keys | In a record and in the maps inside it, a key above the last one listed and below 64 is kept, ignored, and written back. A key of 64 or above refuses the record |
+| Kept values | Only the keys of a record's own maps are held to that rule. The value kept under an unknown key is opaque: whatever it holds, keys of 64 and above included, it is written back as read |
 | The envelope | Takes its five keys and no other |
 | Lists | In ascending order of their elements' encodings, with no element twice, so one set has one encoding. The writer sorts; the reader refuses any other order |
 | Numbered fields | Kind, role, family and transport are one byte each: 0 and 255 reserved and refused, 1 to 127 assigned, 128 to 191 first come first served, 192 to 254 private or experimental. A role, evidence kind or transport in range that a reader does not know is kept, and the entry it marks grants or reaches nothing |
@@ -61,7 +62,7 @@ so anyone computes it from the signer's identity key.
 | 1 | network | 32 bytes, the data topic's TopicID |
 | 2 | member | 33-byte key, valid |
 | 3 | prefixes | list of 1 to 64 prefixes, each with a maximum length |
-| 4 | role | 1 gateway, 2 border gateway |
+| 4 | role | 1 gateway, 2 border gateway: a gateway that may also carry between two peered networks |
 | 5 | evidence kind | 1 the owner's grant; 2 a registry attestation and 3 a route origin authorization are named and give nothing |
 | 6 | evidence | bytes, 0 to 4096; empty for kind 1 |
 | 7 | AS number | optional, 32 bits |
@@ -96,10 +97,17 @@ route record that travels alone in an envelope shows exactly one:
 |---|---|---|
 | 1 | none | the gateway's own prefixes, by the owner's grant |
 | 4 | 32 bytes: the peer network's TopicID | a peer's prefixes, by the two peering records. Only a border gateway publishes it |
-| any other | up to 4096 | kept; gives nothing |
+| any other | | refused in a record that travels alone |
+
+So a gateway has one route record of its own, and one for each peer its
+network's owner has named in a peering record. A route record by peering
+whose peer this network holds no peering record for is refused, so a
+gateway cannot make names for peers of its own choosing.
 
 A border gateway publishes its own prefixes and a peer's in separate
-records.
+records. It needs both a grant with the role border and the peering
+records: the grant makes it a member of the network, and the peering
+records give it the peer's prefixes.
 
 ## Network record
 
@@ -117,8 +125,8 @@ records.
 | 9 | sequence | 1 or more |
 
 The group is named by the three values borg names a group by. This
-package holds the hall to its length and its alphabet; borg checks the
-rest of its form. Whether the control topic is of the same sheet as the
+package holds the hall to its length and its alphabet only; the rest of
+its form is borg's rule, which this package does not build on. Whether the control topic is of the same sheet as the
 data topic is checked where the topic proofs are, not here.
 
 ## Peering record
@@ -163,7 +171,7 @@ One record is in force for a name (`NameOf`).
 |---|---|
 | Network record | the network |
 | Member grant | the network and the member |
-| Route record | the network, the gateway, the authority kind and, for authority kind 4, the peer |
+| Route record | the network, the gateway, the authority kind (1 or 4) and, for authority kind 4, the peer |
 | Peering record | the network and the peer |
 
 A holder keeps, for each name, the highest sequence it took and the
@@ -191,29 +199,40 @@ and the owner the data topic's proof names (`Owner`).
 
 | Order | Check | Refused as |
 |---|---|---|
+| 0 | the holder's clock is set: not zero, and after 1970 | `ErrNoClock` |
 | 1 | the envelope parses, with no key but its five, and its kind is 2 to 5 | bcommon `record` errors, `ErrCritical`, `ErrField`, `ErrKind` |
 | 2 | the signer is `Stamp` | `ErrStamp` |
 | 3 | the signature is the signer's | `ErrSignature` |
-| 4 | the record parses; a grant of evidence kind 1 carries no evidence bytes; a route record shows one authority in the form above | bcommon `record` errors, `ErrCritical`, `ErrField` |
+| 4 | the record parses; a grant of evidence kind 1 carries no evidence bytes; a route record shows one authority, kind 1 or 4, in the form above | bcommon `record` errors, `ErrCritical`, `ErrField` |
 | 5 | the record names `State.Network` | `ErrNetwork` |
 | 6 | the signer may sign this kind: `Owner` for a network record, a grant and a peering record; the gateway it names for a route record | `ErrNoOwner` when no valid owner is given, `ErrSigner` |
-| 7 | the sequence is not below the one held for the name, and the body is the same if the sequence is | `ErrSequence`, `ErrDifferent` |
+| 7 | for a route record by peering: the holder has this network's peering record for that peer, expired or not | `ErrPeering` |
+| 8 | the sequence is not below the one held for the name, and the body is the same if the sequence is | `ErrSequence`, `ErrDifferent` |
 
 A record that passes comes back with its name, what to hold for it, and
-the decision.
+the decision. `Sign` makes checks 1, 3 and 4 on what it wrote, so it hands
+back nothing a reader would refuse on form or signature.
 
 `Authorized` then says whether a route record may be used. A holder keeps
 a route record that passes `Check` and uses it only once `Authorized`
-passes too, which may be later.
+passes too, which may be later. It needs the clock as `Check` does, and
+it refuses a route record of another network (`ErrNetwork`) and one that
+has expired (`ErrAuthority`).
 
 | Authority kind | Passes when | Refused as |
 |---|---|---|
-| 1 | every prefix lies inside a prefix of a grant in `State.Grants` to this gateway, for this network, not expired, by evidence kind 1, with role 1 or 2, and is no longer than that prefix's maximum length | `ErrAuthority` |
-| 4 | `State.Peerings` holds this network's record for the peer and the peer's record for this network, neither expired, both naming this gateway as a border, and every prefix lies inside the import list of this network's record, no longer than its maximum length | `ErrPeering` |
-| any other | never | `ErrAuthority` |
+| 1 | the grant held for this gateway has not expired, is by evidence kind 1 with role 1 or 2, and every prefix lies inside one of its prefixes, no longer than that prefix's maximum length | `ErrAuthority` |
+| 4 | the grant held for this gateway has not expired and is by evidence kind 1 with role 2; the holder has this network's peering record for the peer and the peer's record for this network, neither expired, both naming this gateway as a border; and every prefix lies inside the import list of this network's record, no longer than its maximum length | `ErrPeering` |
 
-A peer's record in `State.Peerings` must already have passed `Check`
-under the peer's own network and owner.
+The holder's grants and peering records are in `State.Grants` and
+`State.Peerings`, each a map from a name to the one record in force under
+it. A holder files a record there when `Check` says `Take` and removes it
+when `Check` says `Withdraw`. `Authorized` looks records up by name and
+reads no other, so a record that was replaced authorizes nothing, expired
+or not, and all of a route record's prefixes come from one grant. A
+record filed under a name that is not its own is not read. A peer's
+record must already have passed `Check` under the peer's own network and
+owner.
 
 ## Sizes
 
@@ -222,6 +241,7 @@ Bytes, for the vectors in `vrec/testdata` (`make sizes`):
 | Record | Body | Signed envelope |
 |---|---|---|
 | Member grant: two prefixes, an AS number | 130 | 251 |
+| Member grant to a border gateway: an IPv4 and an IPv6 prefix, no AS number, one kept key | 133 | 254 |
 | Route record: one prefix, two locators, two tags, a site, terms | 236 | 357 |
 | Route record by peering: one prefix, one locator | 180 | 302 |
 | Network record | 213 | 334 |
@@ -240,7 +260,10 @@ more when the body is over 255 bytes.
 ## Vectors
 
 `tools/vectors/gen.py` writes one of each record, and each in its signed
-envelope, to `vrec/testdata`. It shares no code with the package or with
+envelope, to `vrec/testdata`. Between them the vectors hold a grant with
+and without an AS number, IPv6 and IPv4 prefixes, a route record by a
+grant and one by peering, and a kept key of 24, the first whose head takes
+two bytes (no defined key is above 12). It shares no code with the package or with
 the libraries the package builds on: the CBOR, the curve, the
 deterministic signature (RFC 6979) and the key derivation (BRC-42) are
 written by hand with the Python 3 standard library. The package's tests
@@ -264,5 +287,5 @@ from a documentation or local range.
 | `Sign` | write a signed envelope with a BRC-100 wallet |
 | `Parse`, `Envelope.Verify`, `Envelope.Record` | read an envelope's form, check its signature, read its body |
 | `NameOf`, `Hash`, `Held`, `Supersedes`, `Expired`, `Live` | naming and replacement |
-| `Check`, `Authorized`, `State`, `Checked` | the checks |
+| `Check`, `Authorized`, `State`, `Checked` | the checks; `State.Grants` and `State.Peerings` are maps keyed by `NameOf` |
 | `Grant.Covers`, `Peering.Accepts`, `Peering.Names` | prefix and border tests |

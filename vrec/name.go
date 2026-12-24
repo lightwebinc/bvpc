@@ -20,13 +20,19 @@ type Name struct {
 	Peer [32]byte
 }
 
-// NameOf is the name of a record. A route record that travels alone shows
-// exactly one authority, which is part of its name: an owner's grant
-// (kind 1) carries no evidence bytes, and peering (kind 4) carries the peer
-// network's 32 bytes. Anything else is ErrField.
+// NameOf is the name of a record, and the form check of a record that
+// travels alone. A route record shows exactly one authority, which is part
+// of its name: an owner's grant (kind 1), with no evidence bytes, or
+// peering (kind 4), with the peer network's 32 bytes. No other kind names a
+// route record, so a gateway has one name of its own and one a peer its
+// network's owner has named. A grant by evidence kind 1 carries no evidence
+// bytes. Anything else is ErrField.
 func NameOf(r Record) (Name, error) {
 	switch v := r.(type) {
 	case *Grant:
+		if v.Evidence == EvidenceGrant && len(v.EvidenceData) != 0 {
+			return Name{}, fmt.Errorf("%w: a grant by evidence kind 1 carries no bytes: the owner's signature is the evidence", ErrField)
+		}
 		return Name{Network: v.Network, Kind: KindGrant, Subject: v.Member}, nil
 	case *Network:
 		return Name{Network: v.Network, Kind: KindNetwork}, nil
@@ -51,6 +57,8 @@ func NameOf(r Record) (Name, error) {
 			if n.Peer == v.Network {
 				return Name{}, fmt.Errorf("%w: a network does not peer with itself", ErrField)
 			}
+		default:
+			return Name{}, fmt.Errorf("%w: a route record that travels alone shows a grant or peering, not authority kind %d", ErrField, a.Kind)
 		}
 		return n, nil
 	}
@@ -93,7 +101,9 @@ func (d Decision) String() string {
 }
 
 // Expired reports whether an expiry has passed at now. The expiry has no
-// slack: a record is used up to, and not at, its expiry.
+// slack: a record is used up to, and not at, its expiry. A clock at or
+// before 1970 expires nothing here, which is why Check and Authorized
+// refuse one (ErrNoClock).
 func Expired(expiry uint64, now time.Time) bool {
 	return uint64(max(now.Unix(), 0)) >= expiry //nolint:gosec // not negative
 }
