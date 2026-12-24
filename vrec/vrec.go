@@ -10,7 +10,8 @@
 //	grant    "gwg" 0x01: one member's authority over prefixes (kind 2)
 //	route    "gwo" 0x01: where one gateway's prefixes live    (kind 3)
 //	network  "gwn" 0x01: what every gateway of a network agrees on (kind 4)
-//	peering  "gwp" 0x01: what a network accepts from another  (kind 5)
+//	peering  "gwp" 0x01: what a network accepts from another, and what it
+//	                     opens to it                          (kind 5)
 //
 // The envelope, the grant and the route record are the ones of bgateway's
 // static file. A grant or a route record written here has the bytes it has
@@ -60,7 +61,9 @@ package vrec
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
+	"time"
 
 	"github.com/bsv-blockchain/go-sdk/wallet"
 	"github.com/lightwebinc/bcommon/cbor"
@@ -108,8 +111,8 @@ const (
 	// MinSizeLimit and MaxSizeLimit bound a network's inner size limit.
 	MinSizeLimit = 1280
 	MaxSizeLimit = 9000
-	// MaxPeriod bounds a network's period, in seconds.
-	MaxPeriod = 1<<32 - 1
+	// MaxPeriod bounds a network's period, in seconds: 24 hours.
+	MaxPeriod = 86400
 	// MinControlTopic and MaxControlTopic bound a control topic's name.
 	MinControlTopic = 72
 	MaxControlTopic = 81
@@ -188,6 +191,12 @@ var (
 	ErrAuthority = errors.New("vrec: a route without prefix authority")
 	// ErrPeering is a route by peering that the peering records do not bear out.
 	ErrPeering = errors.New("vrec: a route without peering")
+	// ErrSite is a route record whose site is not the site its gateway's
+	// grant names: another site, or any site under a grant that names none.
+	ErrSite = errors.New("vrec: a route in a site its grant does not name")
+	// ErrExport is a destination across a border that the far network's
+	// export list does not open: outside the list, or the list is empty.
+	ErrExport = errors.New("vrec: a destination the peer does not export")
 )
 
 // Prefix is one prefix of either family. MaxLen is read in a grant and in
@@ -209,8 +218,11 @@ type Grant struct {
 	Evidence     uint8
 	EvidenceData []byte
 	// AS is the member's AS number; HasAS says whether it is given.
-	AS       uint32
-	HasAS    bool
+	AS    uint32
+	HasAS bool
+	// Site names the site the member's gateway belongs to: the one site
+	// its route records may name. Empty is none, and then they name none.
+	Site     []byte
 	Expiry   uint64 // unix seconds
 	Sequence uint64
 	Extra    cbor.Map
@@ -252,7 +264,8 @@ type Route struct {
 	OriginAS    uint32
 	HasOriginAS bool
 	// Site names the site this gateway serves; gateways of one site share
-	// it. Empty is none.
+	// it. Empty is none. It is used only when it is the site of the
+	// gateway's grant (Authorized).
 	Site []byte
 	// Preference orders gateways for one prefix, highest first.
 	Preference uint32
@@ -293,14 +306,17 @@ type Network struct {
 	Extra      cbor.Map
 }
 
-// Peering is a peering record: what Network accepts from Peer, and through
-// which gateways.
+// Peering is a peering record: what Network accepts from Peer, what it
+// opens to Peer, and through which gateways.
 type Peering struct {
 	Network [32]byte
 	Peer    [32]byte
 	// Import lists the peer's prefixes this network accepts, each with a
 	// maximum length.
 	Import []Prefix
+	// Export lists the prefixes of this network that Peer may reach, each
+	// with a maximum length. Empty opens nothing: closed by default.
+	Export []Prefix
 	// Borders are the gateway keys that may carry between the two.
 	Borders  [][33]byte
 	Expiry   uint64 // unix seconds
@@ -376,9 +392,59 @@ func (g *Grant) Covers(p netip.Prefix) bool {
 	return inside(g.Prefixes, p)
 }
 
-// Accepts reports whether the peering record's import list takes a prefix:
-// inside one of the list's and no longer than that one's maximum length.
+// Accepts reports whether the peering record's import list takes a prefix
+// of the peer: inside one of the list's and no longer than that one's
+// maximum length.
 func (p *Peering) Accepts(x netip.Prefix) bool { return inside(p.Import, x) }
+
+// Exports reports whether the peering record's export list opens a prefix
+// of its own network to the peer: inside one of the list's and no longer
+// than that one's maximum length. An empty list opens nothing.
+func (p *Peering) Exports(x netip.Prefix) bool { return inside(p.Export, x) }
+
+// holds reports whether an address lies inside one of the prefixes ps. An
+// IPv4 address written as IPv6 is read as IPv4.
+func holds(ps []Prefix, a netip.Addr) bool {
+	a = a.Unmap()
+	for _, p := range ps {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// AcceptsAddr reports whether a source address of the peer lies inside the
+// peering record's import list: the peer may send from it across the border.
+func (p *Peering) AcceptsAddr(src netip.Addr) bool { return holds(p.Import, src) }
+
+// ExportsAddr reports whether a destination address of the record's own
+// network lies inside its export list: the peer may send to it. An empty
+// list opens nothing.
+func (p *Peering) ExportsAddr(dst netip.Addr) bool { return holds(p.Export, dst) }
+
+// Crosses checks one packet at a border, from the network that signed from
+// to the network that signed to: the two records are each other's pair and
+// neither has expired at now, the source lies inside to's import list
+// (ErrPeering otherwise), and the destination lies inside to's export list
+// (ErrExport). The caller holds both records in force: each passed Check
+// under its own network and owner. A border gateway asks it once for each
+// direction, with the records swapped.
+func Crosses(from, to *Peering, src, dst netip.Addr, now time.Time) error {
+	switch {
+	case from == nil || to == nil:
+		return fmt.Errorf("%w: the two peering records are not both held", ErrPeering)
+	case from.Network != to.Peer || from.Peer != to.Network || from.Network == to.Network:
+		return fmt.Errorf("%w: the two peering records are not each other's pair", ErrPeering)
+	case !Live(from, now) || !Live(to, now):
+		return fmt.Errorf("%w: a peering record has expired", ErrPeering)
+	case !to.AcceptsAddr(src):
+		return fmt.Errorf("%w: the source %v is not in the import list of %x", ErrPeering, src, to.Network[:8])
+	case !to.ExportsAddr(dst):
+		return fmt.Errorf("%w: %v is not in the export list of %x", ErrExport, dst, to.Network[:8])
+	}
+	return nil
+}
 
 // Names reports whether the peering record names a gateway as a border.
 func (p *Peering) Names(gateway [33]byte) bool {

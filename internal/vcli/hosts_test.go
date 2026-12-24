@@ -116,7 +116,7 @@ func newServed(t *testing.T, grantLife string) *served {
 	s.key = hex.EncodeToString(s.gwID[:])
 	run(t, 0, s.cmd(s.both(), "network", "create", "-home", s.owner, "-group-hall", "bvpc_abcdefghij",
 		"-group-origin", strings.Repeat("ab", 36), "-group-id", strings.Repeat("cd", 16))...)
-	run(t, 0, s.cmd(s.both(), "grant", "-home", s.owner, "-member", s.key, "-prefix", "2001:db8:a::/48,64", "-as", "64512", "-lifetime", grantLife)...)
+	run(t, 0, s.cmd(s.both(), "grant", "-home", s.owner, "-member", s.key, "-prefix", "2001:db8:a::/48,64", "-as", "64512", "-site", "a", "-lifetime", grantLife)...)
 	run(t, 0, s.cmd(s.both(), append([]string{"route", "publish", "-home", s.gw}, routeFlags...)...)...)
 	return s
 }
@@ -383,7 +383,7 @@ func TestResend(t *testing.T) {
 	s := newServed(t, "24h")
 	s.b.set(func() { s.b.refuse, s.b.status, s.b.body = 1, 500, "busy" })
 	held := s.b.count()
-	out, errOut := run(t, 1, s.cmd(s.both(), "grant", "-home", s.owner, "-member", s.key, "-prefix", "2001:db8:a::/48,64")...)
+	out, errOut := run(t, 1, s.cmd(s.both(), "grant", "-home", s.owner, "-member", s.key, "-prefix", "2001:db8:a::/48,64", "-site", "a")...)
 	files, _ := filepath.Glob(filepath.Join(s.owner, "unsent-grant-2-*.carrier"))
 	if len(files) != 1 {
 		t.Fatalf("the unsent carrier was not kept: %v\n%s", files, errOut)
@@ -440,5 +440,102 @@ func TestDistinctHosts(t *testing.T) {
 	}
 	if err := distinctHosts([]string{"http://a.example:8080", "http://b.example:8080", "http://a.example:8080/x"}); err != nil {
 		t.Errorf("distinct hosts refused: %v", err)
+	}
+}
+
+// TestSiteFromGrant: the grant carries the site. A route with no -site
+// takes its grant's, and one that names another site, or any site under a
+// grant that names none, is refused before a stamp is used.
+func TestSiteFromGrant(t *testing.T) {
+	s := newServed(t, "24h")
+	publish := func(want int, more ...string) (string, string) {
+		t.Helper()
+		return run(t, want, s.cmd(s.both(), append([]string{"route", "publish", "-home", s.gw, "-prefix", "2001:db8:a:1::/64", "-locator", "[2001:db8:ffff::a]:8750"}, more...)...)...)
+	}
+	publish(0)
+	out, _ := run(t, 0, s.cmd(s.both(), "show")...)
+	if !strings.Contains(out, "member, AS 64512, site \"a\"") || !strings.Contains(out, "by its grant: site \"a\", preference 100, sequence 2") {
+		t.Fatalf("show: %s", out)
+	}
+	left := stampsLeft(t, s.gw)
+	if _, errOut := publish(1, "-site", "b"); !strings.Contains(errOut, "a holder would refuse this route") || !strings.Contains(errOut, "names the site \"b\" and the grant") {
+		t.Fatalf("a route in another site: %s", errOut)
+	}
+	// The grant again with no -site names none: then no route names one.
+	run(t, 0, s.cmd(s.both(), "grant", "-home", s.owner, "-member", s.key, "-prefix", "2001:db8:a::/48,64")...)
+	if _, errOut := publish(1, "-site", "a"); !strings.Contains(errOut, "names none") {
+		t.Fatalf("a site under a grant that names none: %s", errOut)
+	}
+	if stampsLeft(t, s.gw) != left {
+		t.Fatal("a refused route used a stamp")
+	}
+	publish(0)
+	if out, _ = run(t, 0, s.cmd(s.both(), "show")...); !strings.Contains(out, "no site") || !strings.Contains(out, "by its grant: site \"\"") || !strings.Contains(out, "routes waiting for their authority (0):") {
+		t.Fatalf("show after the grant lost its site: %s", out)
+	}
+	if _, errOut := run(t, 2, s.cmd(s.both(), "grant", "-home", s.owner, "-member", s.key, "-prefix", "2001:db8:a::/48", "-site", strings.Repeat("s", 33))...); !strings.Contains(errOut, "-site is at most 32 bytes") {
+		t.Fatalf("a site of 33 bytes: %s", errOut)
+	}
+}
+
+// TestPeriodBound: a network's period is at most 24 hours.
+func TestPeriodBound(t *testing.T) {
+	s := newServed(t, "24h")
+	create := func(want int, period string) string {
+		t.Helper()
+		_, errOut := run(t, want, s.cmd(s.both(), "network", "create", "-home", s.owner, "-group-hall", "bvpc_abcdefghij",
+			"-group-origin", strings.Repeat("ab", 36), "-group-id", strings.Repeat("cd", 16), "-period", period)...)
+		return errOut
+	}
+	left := stampsLeft(t, s.owner)
+	for _, p := range []string{"24h0m1s", "86401s", "48h", "0s"} {
+		if errOut := create(2, p); !strings.Contains(errOut, "-period is a second to 24 hours") {
+			t.Fatalf("a period of %s: %s", p, errOut)
+		}
+	}
+	if stampsLeft(t, s.owner) != left {
+		t.Fatal("a refused period used a stamp")
+	}
+	create(0, "24h")
+	if out, _ := run(t, 0, s.cmd(s.both(), "show")...); !strings.Contains(out, "period 86400s") {
+		t.Fatalf("show: %s", out)
+	}
+}
+
+// TestPeerFlags: the export list on the command line, and the flags that
+// go with a route for a peer.
+func TestPeerFlags(t *testing.T) {
+	s := newServed(t, "24h")
+	peer := strings.Repeat("7e", 32)
+	left := stampsLeft(t, s.owner)
+	_, errOut := run(t, 1, s.cmd(s.both(), "peer", "-home", s.owner, "-peer", peer, "-import", "2001:db8:e::/48,64", "-export", "2001:db8:e:1::/64", "-border", s.key)...)
+	if !strings.Contains(errOut, "the prefixes clash") || !strings.Contains(errOut, "of the export list") {
+		t.Fatalf("an export inside the import list: %s", errOut)
+	}
+	if _, errOut = run(t, 2, s.cmd(s.both(), "peer", "-home", s.owner, "-peer", peer, "-import", "2001:db8:e::/48,64", "-export", "2001:db8:a::1/48", "-border", s.key)...); !strings.Contains(errOut, "bits set beyond its length") {
+		t.Fatalf("an export that is not a prefix: %s", errOut)
+	}
+	if stampsLeft(t, s.owner) != left {
+		t.Fatal("a refused peering used a stamp")
+	}
+	run(t, 0, s.cmd(s.both(), "peer", "-home", s.owner, "-peer", peer, "-import", "2001:db8:e::/48,64", "-export", "2001:db8:a::/48,56", "-export", "2001:db8:a:ff00::/56", "-border", s.key)...)
+	if out, _ := run(t, 0, s.cmd(s.both(), "show")...); !strings.Contains(out, "exports 2001:db8:a::/48 (to /56), 2001:db8:a:ff00::/56 (to /56)") {
+		t.Fatalf("show: %s", out)
+	}
+	if out, _ := run(t, 0, s.cmd(s.both(), "verify")...); strings.Count(out, "good ") != 2 {
+		t.Fatalf("verify: %s", out)
+	}
+	route := []string{"route", "publish", "-home", s.gw, "-prefix", "2001:db8:e:1::/64", "-locator", "[2001:db8:ffff::a]:8750"}
+	for want, more := range map[string][]string{
+		"-peer-topic-proof is required with -peer and -host": {"-peer", peer},
+		"-peer-topic-proof and -peer-host go with -peer":     {"-peer-host", s.a.url},
+		"is the same host as":                                {"-peer", peer, "-peer-topic-proof", s.proof, "-peer-host", s.a.url, "-peer-host", s.a.url + "/"},
+	} {
+		if _, errOut := run(t, 2, s.cmd(s.both(), append(route, more...)...)...); !strings.Contains(errOut, want) {
+			t.Fatalf("%v: %s", more, errOut)
+		}
+	}
+	if _, errOut := run(t, 2, append(append(route, "-peer", peer, "-peer-host", s.a.url, "-out", filepath.Join(s.dir, "x")), s.network()...)...); !strings.Contains(errOut, "-peer-host goes with -host") {
+		t.Fatalf("-peer-host with no -host: %s", errOut)
 	}
 }

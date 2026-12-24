@@ -53,15 +53,16 @@ func readHex(t testing.TB, name string) []byte {
 
 // The vectors' values, as tools/vectors/gen.py has them.
 var (
-	sheetX   = hex.EncodeToString(sum("bvpc vector sheet x"))
-	sheetY   = hex.EncodeToString(sum("bvpc vector sheet y"))
-	controlX = "tm_pt_" + sheetX + "_2"
-	netX     = [32]byte(sum("tm_pt_" + sheetX + "_1"))
-	netY     = [32]byte(sum("tm_pt_" + sheetY + "_1"))
-	_, owner = keyOf(0x11)
-	_, gwA   = keyOf(0x21)
-	_, gwB   = keyOf(0x22)
-	now      = time.Unix(1800000000, 0)
+	sheetX    = hex.EncodeToString(sum("bvpc vector sheet x"))
+	sheetY    = hex.EncodeToString(sum("bvpc vector sheet y"))
+	controlX  = "tm_pt_" + sheetX + "_2"
+	netX      = [32]byte(sum("tm_pt_" + sheetX + "_1"))
+	netY      = [32]byte(sum("tm_pt_" + sheetY + "_1"))
+	_, owner  = keyOf(0x11)
+	_, ownerY = keyOf(0x12)
+	_, gwA    = keyOf(0x21)
+	_, gwB    = keyOf(0x22)
+	now       = time.Unix(1800000000, 0)
 )
 
 const vecExpiry = 1900000000
@@ -76,7 +77,7 @@ func lo(s string, pri, w uint8) Locator {
 
 func vecGrant() *Grant {
 	return &Grant{Network: netX, Member: gwA, Prefixes: []Prefix{gp("fd00:a::/32", 48), gp("2001:db8:a::/48", 64)},
-		Role: RoleGateway, Evidence: EvidenceGrant, AS: 64512, HasAS: true, Expiry: vecExpiry, Sequence: 3}
+		Role: RoleGateway, Evidence: EvidenceGrant, AS: 64512, HasAS: true, Site: []byte("a"), Expiry: vecExpiry, Sequence: 3}
 }
 
 func vecGrantBorder() *Grant {
@@ -109,9 +110,24 @@ func vecNetwork() *Network {
 
 func vecPeering() *Peering {
 	return &Peering{Network: netX, Peer: netY, Import: []Prefix{gp("2001:db8:b::/48", 64)},
+		Export: []Prefix{gp("2001:db8:a::/48", 64)}, Borders: [][33]byte{gwB}, Expiry: vecExpiry, Sequence: 2}
+}
+
+// vecPeeringFar is the peer's record of the pair, signed by the peer's
+// owner: it opens its prefix no longer than a /56.
+func vecPeeringFar() *Peering {
+	return &Peering{Network: netY, Peer: netX, Import: []Prefix{gp("2001:db8:a::/48", 64)},
+		Export: []Prefix{gp("2001:db8:b::/48", 56)}, Borders: [][33]byte{gwB}, Expiry: vecExpiry, Sequence: 1}
+}
+
+// vecPeeringClosed is the peer's record with no export list.
+func vecPeeringClosed() *Peering {
+	return &Peering{Network: netY, Peer: netX, Import: []Prefix{gp("2001:db8:a::/48", 64)},
 		Borders: [][33]byte{gwB}, Expiry: vecExpiry, Sequence: 2}
 }
 
+// vector is one record of testdata. A record of the peer network is
+// checked under that network and its owner.
 type vector struct {
 	name   string
 	rec    Record
@@ -126,14 +142,14 @@ func vectors() []vector {
 		{"route-peering", vecRoutePeering(), 0x22},
 		{"network", vecNetwork(), 0x11},
 		{"peering", vecPeering(), 0x11},
+		{"peering-far", vecPeeringFar(), 0x12},
+		{"peering-closed", vecPeeringClosed(), 0x12},
 	}
 }
 
 func state() *State {
-	theirs := &Peering{Network: netY, Peer: netX, Import: []Prefix{gp("2001:db8:a::/48", 64)},
-		Borders: [][33]byte{gwB}, Expiry: vecExpiry, Sequence: 1}
 	s := &State{Network: netX, Owner: owner, Now: now}
-	put(s, vecGrant(), vecGrantBorder(), vecPeering(), theirs)
+	put(s, vecGrant(), vecGrantBorder(), vecPeering(), vecPeeringFar())
 	return s
 }
 
@@ -210,11 +226,14 @@ func TestVectors(t *testing.T) {
 			}
 			s := state()
 			s.Stamp = id
+			if v.signer == 0x12 {
+				s.Network, s.Owner = netY, ownerY
+			}
 			c, err := Check(env, s)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if c.Decision != Take || c.Held.Sequence != SequenceOf(v.rec) || c.Held.Hash != Hash(body) || NetworkOf(c.Record) != netX {
+			if c.Decision != Take || c.Held.Sequence != SequenceOf(v.rec) || c.Held.Hash != Hash(body) || NetworkOf(c.Record) != s.Network {
 				t.Fatalf("checked: %+v", c)
 			}
 			if r, ok := c.Record.(*Route); ok {
@@ -269,6 +288,7 @@ func TestStaticFile(t *testing.T) {
 		s.Network = g.Network
 		put(s, g)
 	}
+	sites := 0
 	for i, v := range rs {
 		raw, err := cbor.Encode(v)
 		if err != nil {
@@ -282,12 +302,17 @@ func TestStaticFile(t *testing.T) {
 		if err != nil || !bytes.Equal(got, raw) {
 			t.Fatalf("route %d as a single record:\n%x\n%x (%v)", i, got, raw, err)
 		}
-		// The file's routes pass the single record's authority check
-		// against the file's grants.
-		if err := Authorized(r, s); err != nil {
-			t.Fatalf("route %d: %v", i, err)
+		// The file was written before a grant carried a site, so none of
+		// its grants names one: a route that names no site passes the
+		// single record's authority check against the file's grants, and
+		// one that names a site is refused for that and nothing else.
+		err = Authorized(r, s)
+		if len(r.Site) == 0 && err != nil || len(r.Site) != 0 && !errors.Is(err, ErrSite) {
+			t.Fatalf("route %d, site %q: %v", i, r.Site, err)
 		}
+		sites += min(len(r.Site), 1)
 	}
+	t.Logf("%d of %d routes name a site", sites, len(rs))
 }
 
 // Editing a record's map by hand.
@@ -489,7 +514,26 @@ func TestGrantRefusals(t *testing.T) {
 		refusal{"AS of 33 bits", func(m cbor.Map) cbor.Map { return set(m, 7, uint64(1<<32)) }, record.ErrRange},
 		refusal{"AS as text", func(m cbor.Map) cbor.Map { return set(m, 7, "64512") }, record.ErrType},
 	)
+	cases = append(cases,
+		refusal{"site of no bytes", func(m cbor.Map) cbor.Map { return set(m, 10, []byte{}) }, record.ErrRange},
+		refusal{"site of 33 bytes", func(m cbor.Map) cbor.Map { return set(m, 10, make([]byte, MaxSite+1)) }, record.ErrRange},
+		refusal{"site as text", func(m cbor.Map) cbor.Map { return set(m, 10, "a") }, record.ErrType},
+	)
 	runRefusals(t, body, func(b []byte) error { _, err := DecodeGrant(b); return err }, cases)
+	// A grant with no site is a grant, and one with a site of 32 bytes.
+	for _, edit := range []func(cbor.Map) cbor.Map{
+		func(m cbor.Map) cbor.Map { return del(m, 10) },
+		func(m cbor.Map) cbor.Map { return set(m, 10, make([]byte, MaxSite)) },
+	} {
+		b := enc(t, edit(asMap(t, body)))
+		g, err := DecodeGrant(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again, err := g.Encode(); err != nil || !bytes.Equal(again, b) {
+			t.Fatalf("a grant's site is not written back: %v", err)
+		}
+	}
 	// At the bounds: 64 prefixes, 4096 bytes of evidence, no AS number,
 	// roles and evidence kinds this reader does not know.
 	m := asMap(t, body)
@@ -629,6 +673,7 @@ func TestNetworkRefusals(t *testing.T) {
 		refusal{"no size limit", func(m cbor.Map) cbor.Map { return del(m, 4) }, record.ErrMissing},
 		refusal{"period 0", func(m cbor.Map) cbor.Map { return set(m, 5, uint64(0)) }, record.ErrRange},
 		refusal{"period of 33 bits", func(m cbor.Map) cbor.Map { return set(m, 5, uint64(1<<32)) }, record.ErrRange},
+		refusal{"period 86401", func(m cbor.Map) cbor.Map { return set(m, 5, uint64(86401)) }, record.ErrRange},
 		refusal{"no period", func(m cbor.Map) cbor.Map { return del(m, 5) }, record.ErrMissing},
 		refusal{"clear topic 2", func(m cbor.Map) cbor.Map { return set(m, 6, uint64(2)) }, record.ErrRange},
 		refusal{"clear topic as a boolean", func(m cbor.Map) cbor.Map { return set(m, 6, true) }, record.ErrType},
@@ -670,7 +715,22 @@ func TestPeeringRefusals(t *testing.T) {
 			return set(m, 4, []cbor.Value{append([]byte{2}, bytes.Repeat([]byte{0xff}, 32)...)})
 		}, ErrField},
 	)
+	// The export list is held to the rules of the import list, but that it
+	// may be left out: given, it holds a prefix.
+	for _, c := range prefixRefusals(t, 7, true) {
+		if c.name != "no prefixes" {
+			c.name = "export " + c.name
+			cases = append(cases, c)
+		}
+	}
 	runRefusals(t, body, func(b []byte) error { _, err := DecodePeering(b); return err }, cases)
+	if _, err := DecodePeering(readHex(t, "refuse-peering-export-empty.body.hex")); !errors.Is(err, record.ErrList) {
+		t.Fatalf("an export list that is given and empty: %v", err)
+	}
+	closed, err := DecodePeering(enc(t, del(asMap(t, body), 7)))
+	if err != nil || len(closed.Export) != 0 || closed.Exports(netip.MustParsePrefix("2001:db8:a::/48")) {
+		t.Fatalf("a peering record with no export list: %+v %v", closed, err)
+	}
 	// Borders out of order: sort 16 keys, then swap two.
 	p := vecPeering()
 	p.Borders = nil
@@ -703,13 +763,13 @@ func TestPeeringRefusals(t *testing.T) {
 func TestUnknownKeys(t *testing.T) {
 	extra := func(k uint64) cbor.Map { return cbor.Map{{Key: k, Val: []byte("later")}} }
 	g := vecGrant()
-	g.Extra, g.Prefixes[0].Extra = extra(10), extra(5)
+	g.Extra, g.Prefixes[0].Extra = extra(11), extra(5)
 	r := vecRoute()
 	r.Extra, r.Prefixes[0].Extra, r.Locators[0].Extra, r.Authority[0].Extra, r.Terms.Extra = extra(63), extra(5), extra(7), extra(3), extra(3)
 	n := vecNetwork()
 	n.Extra, n.Group.Extra = extra(10), extra(4)
 	p := vecPeering()
-	p.Extra, p.Import[0].Extra = extra(7), extra(63)
+	p.Extra, p.Import[0].Extra, p.Export[0].Extra = extra(8), extra(63), extra(5)
 	for _, rec := range []Record{g, r, n, p} {
 		plainBody, _ := vectorOf(rec).Encode()
 		b, err := rec.Encode()
@@ -737,7 +797,7 @@ func TestUnknownKeys(t *testing.T) {
 	// The writer holds to the same rules: a kept key at or below the last
 	// defined one, or of 64 and above, is refused.
 	g = vecGrant()
-	g.Extra = extra(9)
+	g.Extra = extra(10)
 	if _, err := g.Encode(); !errors.Is(err, ErrField) {
 		t.Fatalf("a kept key that shadows a field: %v", err)
 	}
@@ -851,6 +911,7 @@ func TestEncodeRefuses(t *testing.T) {
 	g("expiry 0", func(x *Grant) { x.Expiry = 0 })
 	g("sequence 0", func(x *Grant) { x.Sequence = 0 })
 	g("AS not marked", func(x *Grant) { x.HasAS = false })
+	g("site too long", func(x *Grant) { x.Site = make([]byte, MaxSite+1) })
 	r("gateway", func(x *Route) { x.Gateway = zero })
 	r("prefix with maximum", func(x *Route) { x.Prefixes[0].MaxLen = 64 })
 	r("no locator", func(x *Route) { x.Locators = nil })
@@ -893,11 +954,20 @@ func TestEncodeRefuses(t *testing.T) {
 	n("size limit low", func(x *Network) { x.SizeLimit = 1279 })
 	n("size limit high", func(x *Network) { x.SizeLimit = 9001 })
 	n("period 0", func(x *Network) { x.Period = 0 })
+	n("period 86401", func(x *Network) { x.Period = MaxPeriod + 1 })
 	n("expiry 0", func(x *Network) { x.Expiry = 0 })
 	n("sequence 0", func(x *Network) { x.Sequence = 0 })
 	p("itself", func(x *Peering) { x.Peer = x.Network })
 	p("no import", func(x *Peering) { x.Import = nil })
 	p("import without maximum", func(x *Peering) { x.Import[0].MaxLen = 0 })
+	p("export without maximum", func(x *Peering) { x.Export[0].MaxLen = 0 })
+	p("export twice", func(x *Peering) { x.Export = append(x.Export, x.Export[0]) })
+	p("65 exports", func(x *Peering) {
+		x.Export = nil
+		for i := range 65 {
+			x.Export = append(x.Export, Prefix{Prefix: netip.PrefixFrom(netip.AddrFrom16([16]byte{0xfc, byte(i)}), 16), MaxLen: 16})
+		}
+	})
 	p("no border", func(x *Peering) { x.Borders = nil })
 	p("border", func(x *Peering) { x.Borders = [][33]byte{zero} })
 	p("border twice", func(x *Peering) { x.Borders = [][33]byte{gwB, gwB} })
@@ -997,6 +1067,8 @@ func TestSizes(t *testing.T) {
 		r.Prefixes = append(r.Prefixes, Prefix{Prefix: netip.PrefixFrom(a, 128)})
 		p.Import = append(p.Import, Prefix{Prefix: netip.PrefixFrom(a, 128), MaxLen: 128})
 	}
+	p.Export = append([]Prefix{gp("::/0", 0)}, p.Import[1:]...)
+	g.Site = make([]byte, MaxSite)
 	g.EvidenceData, g.Evidence, g.AS, g.HasAS, g.Expiry, g.Sequence = make([]byte, MaxEvidence), 2, 1<<32-1, true, 1<<63, 1<<63
 	r.Locators, r.Authority = nil, nil
 	for i := range 16 {

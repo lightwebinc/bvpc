@@ -25,7 +25,7 @@ import (
 	"github.com/lightwebinc/bvpc/vrec"
 )
 
-// The four questions.
+// The five questions.
 const (
 	// QNetwork asks for the network record of a network.
 	QNetwork = "network"
@@ -38,10 +38,15 @@ const (
 	// mark the host gave. Unlike the others it also answers a withdrawal,
 	// so the asker learns that a record it holds is gone.
 	QChanges = "changes"
+	// QPeering asks for the one peering record a network's owner signed
+	// about one other network. A gateway asks a peer network's hosts for
+	// it: a route by peering needs the peer's record as well as its own
+	// network's.
+	QPeering = "peering"
 )
 
 // Classes are the questions, in the order the terms document lists them.
-var Classes = []string{QNetwork, QRecords, QGateway, QChanges}
+var Classes = []string{QNetwork, QRecords, QGateway, QChanges, QPeering}
 
 // The bounds of one answer. A host answers at least one record.
 const (
@@ -57,13 +62,17 @@ var ErrQuestion = errors.New("vlook: bad question")
 
 // Question is one question to ls_bvpc.
 type Question struct {
-	// Q is the question: QNetwork, QRecords, QGateway or QChanges.
+	// Q is the question: QNetwork, QRecords, QGateway, QChanges or QPeering.
 	Q string `json:"q"`
 	// Network is the network's TopicID, 64 hex characters.
 	Network string `json:"network"`
 	// Gateway is a gateway's identity key, 66 hex characters: QGateway
 	// only.
 	Gateway string `json:"gateway,omitempty"`
+	// Peer is the other network's TopicID, 64 hex characters: QPeering
+	// only. Network is the network whose owner signed the record, and Peer
+	// the network the record is about.
+	Peer string `json:"peer,omitempty"`
 	// After is a mark: the answer holds records the host marked after it.
 	// Zero starts from the beginning. QRecords and QChanges page by it.
 	After uint64 `json:"after,omitempty"`
@@ -118,7 +127,7 @@ func (q *Question) IDs() (network [32]byte, gateway [33]byte, err error) {
 			return network, gateway, fmt.Errorf("%w: gateway is not 66 lowercase hex characters", ErrQuestion)
 		}
 		copy(gateway[:], g)
-	case QNetwork, QRecords, QChanges:
+	case QNetwork, QRecords, QChanges, QPeering:
 		if q.Gateway != "" {
 			return network, gateway, fmt.Errorf("%w: %s takes no gateway", ErrQuestion, q.Q)
 		}
@@ -131,10 +140,27 @@ func (q *Question) IDs() (network [32]byte, gateway [33]byte, err error) {
 	if len(q.Cursor) > 32 || len(q.Host) > 32 {
 		return network, gateway, fmt.Errorf("%w: cursor or host too long", ErrQuestion)
 	}
-	if q.Q == QNetwork && (q.After != 0 || q.Host != "" || q.Cursor != "") {
+	if (q.Q == QNetwork || q.Q == QPeering) && (q.After != 0 || q.Host != "" || q.Cursor != "") {
 		return network, gateway, fmt.Errorf("%w: %s takes no mark", ErrQuestion, q.Q)
 	}
+	switch p, ok := lowerHex(q.Peer, 32); {
+	case q.Q != QPeering && q.Peer != "":
+		return network, gateway, fmt.Errorf("%w: %s takes no peer", ErrQuestion, q.Q)
+	case q.Q == QPeering && !ok:
+		return network, gateway, fmt.Errorf("%w: peer is not 64 lowercase hex characters", ErrQuestion)
+	case q.Q == QPeering && [32]byte(p) == network:
+		return network, gateway, fmt.Errorf("%w: a network does not peer with itself", ErrQuestion)
+	}
 	return network, gateway, nil
+}
+
+// PeerID is the other network of a QPeering question that passed IDs, and
+// zero for any other question.
+func (q *Question) PeerID() (peer [32]byte) {
+	if p, ok := lowerHex(q.Peer, 32); ok && q.Q == QPeering {
+		copy(peer[:], p)
+	}
+	return peer
 }
 
 // Context is what a host says beside one carrier of an answer.
@@ -529,6 +555,87 @@ func (c *Client) Collect(ctx context.Context, r Request) (*View, error) {
 	}
 	v.authorize(r.Peerings)
 	return v, nil
+}
+
+// PeerRequest is what PeerRecord is asked.
+type PeerRequest struct {
+	// Network is the network whose owner signed the record: the peer of
+	// the asker's network. OwnerProof is that network's data topic's
+	// ownership proof, which the asker holds from its own configuration.
+	Network    [32]byte
+	OwnerProof []byte
+	// About is the network the record is about: the asker's own.
+	About [32]byte
+	// Hosts are the base URLs of overlay hosts that carry Network.
+	Hosts []string
+	// Held returns the sequence and hash the asker already keeps for the
+	// record's name, or nil. A nil function holds nothing.
+	Held func(vrec.Name) *vrec.Held
+}
+
+// PeerRecord asks every host for the peering record Network's owner signed
+// about About, checks each answer with vrec.CheckCarrier against the
+// asker's own headers and the owner Network's proof names, and keeps the
+// highest sequence any host gave. The record comes back as it stands: in
+// force, expired, or withdrawn (Kept.Withdrawn), so the caller files it
+// only when it is live and not withdrawn. Nil with no error is hosts that
+// answered and hold no such record. It fails when the owner is not proven
+// or no host answers.
+func (c *Client) PeerRecord(ctx context.Context, r PeerRequest) (*Kept, []HostReport, error) {
+	if c.Headers == nil {
+		return nil, nil, errors.New("vlook: no header source")
+	}
+	if len(r.Hosts) == 0 {
+		return nil, nil, errors.New("vlook: no host to ask")
+	}
+	topic, err := vrec.ProveOwner(ctx, c.Headers, r.OwnerProof, r.Network)
+	if err != nil {
+		return nil, nil, err
+	}
+	now := time.Now()
+	if c.Now != nil {
+		now = c.Now()
+	}
+	want := vrec.Name{Network: r.Network, Kind: vrec.KindPeering, Peer: r.About}
+	v := &View{Network: r.Network, Owner: topic.Owner, At: now, Names: map[vrec.Name]*Kept{}}
+	w := &collect{v: v, r: &Request{Held: r.Held}, ver: &postage.Verifier{Headers: c.Headers, Policy: postage.Policy{MinValue: c.MinValue}, MaxBytes: vrec.MaxProof}}
+	q := Question{Q: QPeering, Network: hex.EncodeToString(r.Network[:]), Peer: hex.EncodeToString(r.About[:]), Limit: 1}
+	answered := 0
+	var errs []error
+	for _, base := range r.Hosts {
+		rep := HostReport{Base: base, Refused: map[string]int{}}
+		items, err := c.Ask(ctx, base, q)
+		if err != nil {
+			rep.Err = err
+			errs = append(errs, err)
+			v.Hosts = append(v.Hosts, rep)
+			continue
+		}
+		answered++
+		rep.Records = len(items)
+		for _, it := range items {
+			// A host answers the one record asked for: anything else it
+			// gives is not taken, whatever it is.
+			if e, err := vrec.Peek(it.Proof); err != nil || e.Kind != vrec.KindPeering {
+				rep.Refused[vrec.ReasonKind]++
+				continue
+			} else if rec, err := e.Record(); err != nil {
+				rep.Refused[vrec.ReasonField]++
+				continue
+			} else if n, err := vrec.NameOf(rec); err != nil || n != want {
+				rep.Refused["other_record"]++
+				continue
+			}
+			if reason, _ := w.check(ctx, it.Proof, base); reason != "" {
+				rep.Refused[reason]++
+			}
+		}
+		v.Hosts = append(v.Hosts, rep)
+	}
+	if answered == 0 {
+		return nil, v.Hosts, fmt.Errorf("vlook: no host answered: %w", errors.Join(errs...))
+	}
+	return v.Names[want], v.Hosts, nil
 }
 
 func isRoute(proof []byte) bool {

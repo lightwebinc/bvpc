@@ -4,6 +4,10 @@
 |---|---|---|
 | `grant.body.hex`, `grant-border.body.hex`, `route.body.hex`, `route-peering.body.hex`, `network.body.hex`, `peering.body.hex` | one record of each kind, unsigned | `tools/vectors/gen.py` |
 | `grant.hex`, `grant-border.hex`, `route.hex`, `route-peering.hex`, `network.hex`, `peering.hex` | the same records in signed envelopes (kinds 2, 2, 3, 3, 4, 5) | `tools/vectors/gen.py` |
+| `peering-far.body.hex`, `peering-far.hex` | the peer network's peering record of the pair, signed by the peer's owner | `tools/vectors/gen.py` |
+| `peering-closed.body.hex`, `peering-closed.hex` | the peer's record under the next sequence with no export list: it opens nothing | `tools/vectors/gen.py` |
+| `refuse-network-period`, `refuse-peering-export-empty` (`.body.hex`, `.hex`) | records a decoder refuses: a period of 86,401 seconds, an export list that is given and empty | `tools/vectors/gen.py` |
+| `refuse-route-site`, `refuse-route-site-none`, `refuse-route-export`, `refuse-route-closed` (`.body.hex`, `.hex`) | route records that are well formed and signed, and that the authority check refuses against the other vectors: a site the grant does not name, a site under a grant that names none, a prefix past the peer's export list, a peer that exports nothing | `tools/vectors/gen.py` |
 | `table.body.hex`, `table.hex` | a static file's table of the two grants and the route record by a grant, and the same table in a signed envelope (kind 1) | `tools/vectors/gen.py` |
 | `static-v1.hex` | a signed static file with three grants and three route records | bgateway, `internal/grants/testdata/static-v1.hex` at commit `41bbbd3`, copied unchanged |
 
@@ -18,8 +22,13 @@ make vectors
 make vectors-check
 ```
 
-Every key is made up for the tests (32 equal bytes: `0x11` the owner, `0x21`
-and `0x22` two gateways). Sheet ids, origins and group ids are hashes of
+`static-v1.hex` was written before a grant carried a site (key 10): its
+grants name no site and its route records name one. The bytes still read
+and write back unchanged; the authority check now refuses its routes for
+their site, and the tests hold it to that.
+
+Every key is made up for the tests (32 equal bytes: `0x11` the owner, `0x12`
+the peer network's owner, `0x21` and `0x22` two gateways). Sheet ids, origins and group ids are hashes of
 fixed strings. Addresses are from documentation and local ranges
 (`2001:db8::/32`, `fd00::/8`). Nothing here comes from a real chain.
 

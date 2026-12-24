@@ -1,6 +1,7 @@
 package vrec
 
 import (
+	"bytes"
 	"fmt"
 	"time"
 )
@@ -159,12 +160,18 @@ func Check(env []byte, s *State) (*Checked, error) {
 // or a border gateway, and every prefix lies inside one of its prefixes, no
 // longer than that prefix's maximum length. Otherwise ErrAuthority.
 //
+// By either: the route's site is the site that grant names, or neither
+// names one. Otherwise ErrSite. A member whose prefixes overlap another's
+// cannot name itself into the other's site.
+//
 // By peering (kind 4): the one grant s.Grants holds for the route's
 // gateway has not expired, is the owner's and has the role border;
 // s.Peerings holds this network's record for the peer and the peer's
 // record for this network, neither expired, both naming the gateway as a
 // border; and every prefix lies inside the import list of this network's
-// record. Otherwise ErrPeering.
+// record. Otherwise ErrPeering. Every prefix also lies inside the export
+// list of the peer's record, which is what the peer opens to this network;
+// otherwise, and always when that list is empty, ErrExport.
 func Authorized(r *Route, s *State) error {
 	if err := s.clock(); err != nil {
 		return err
@@ -189,7 +196,7 @@ func Authorized(r *Route, s *State) error {
 				return fmt.Errorf("%w: no live grant gives %x the prefix %v", ErrAuthority, r.Gateway[:8], p.Prefix)
 			}
 		}
-		return nil
+		return siteOf(r, g)
 	}
 	// NameOf takes no kind but a grant and peering.
 	if g == nil || g.Role != RoleBorder || g.Evidence != EvidenceGrant {
@@ -206,5 +213,22 @@ func Authorized(r *Route, s *State) error {
 			return fmt.Errorf("%w: %v is not in the import list", ErrPeering, p.Prefix)
 		}
 	}
-	return nil
+	for _, p := range r.Prefixes {
+		if !theirs.Exports(p.Prefix) {
+			return fmt.Errorf("%w: %v is not in the export list of %x", ErrExport, p.Prefix, name.Peer[:8])
+		}
+	}
+	return siteOf(r, g)
+}
+
+// siteOf holds a route record to the site of the grant that authorizes it:
+// the same bytes, or none in both.
+func siteOf(r *Route, g *Grant) error {
+	if bytes.Equal(r.Site, g.Site) {
+		return nil
+	}
+	if len(g.Site) == 0 {
+		return fmt.Errorf("%w: the route names the site %q and the grant to %x names none", ErrSite, r.Site, r.Gateway[:8])
+	}
+	return fmt.Errorf("%w: the route names the site %q and the grant to %x names %q", ErrSite, r.Site, r.Gateway[:8], g.Site)
 }

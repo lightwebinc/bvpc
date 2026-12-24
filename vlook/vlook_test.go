@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -269,18 +270,104 @@ func TestConflictAndOrder(t *testing.T) {
 func TestQuestion(t *testing.T) {
 	net := fmt.Sprintf("%064x", 7)
 	for q, ok := range map[string]bool{
-		`{"q":"network","network":"` + net + `"}`:                                                   true,
-		`{"q":"changes","network":"` + net + `","after":4,"host":"ab","cursor":"1.9","limit":1024}`: true,
-		`{"q":"gateway","network":"` + net + `","gateway":"02` + net + `"}`:                         true,
-		`{"q":"changes","network":"` + net + `","limit":1025}`:                                      false,
-		`{"q":"changes","network":"` + net + `","limit":-1}`:                                        false,
-		`{"q":"network","network":"` + net + `","cursor":"0.1"}`:                                    false,
-		`{"q":"records","network":"` + net + `","gateway":"02` + net + `"}`:                         false,
-		`{"q":"records","network":"` + net + `","cursor":"` + net + `"}`:                            false,
-		`{"q":"records","network":"` + net[:62] + `"}`:                                              false,
+		`{"q":"network","network":"` + net + `"}`:                                                    true,
+		`{"q":"changes","network":"` + net + `","after":4,"host":"ab","cursor":"1.9","limit":1024}`:  true,
+		`{"q":"gateway","network":"` + net + `","gateway":"02` + net + `"}`:                          true,
+		`{"q":"changes","network":"` + net + `","limit":1025}`:                                       false,
+		`{"q":"changes","network":"` + net + `","limit":-1}`:                                         false,
+		`{"q":"network","network":"` + net + `","cursor":"0.1"}`:                                     false,
+		`{"q":"records","network":"` + net + `","gateway":"02` + net + `"}`:                          false,
+		`{"q":"records","network":"` + net + `","cursor":"` + net + `"}`:                             false,
+		`{"q":"records","network":"` + net[:62] + `"}`:                                               false,
+		`{"q":"peering","network":"` + net + `","peer":"` + fmt.Sprintf("%064x", 8) + `"}`:           true,
+		`{"q":"peering","network":"` + net + `"}`:                                                    false,
+		`{"q":"peering","network":"` + net + `","peer":"` + net + `"}`:                               false,
+		`{"q":"peering","network":"` + net + `","peer":"` + net[:62] + `"}`:                          false,
+		`{"q":"peering","network":"` + net + `","peer":"` + fmt.Sprintf("%064x", 8) + `","after":1}`: false,
+		`{"q":"changes","network":"` + net + `","peer":"` + fmt.Sprintf("%064x", 8) + `"}`:           false,
 	} {
 		if _, err := vlook.ParseQuestion([]byte(q)); (err == nil) != ok {
 			t.Errorf("%s: %v", q, err)
 		}
+	}
+}
+
+// TestPeerRecord: the peer network's peering record about this network,
+// asked of several hosts and believed from none. The highest sequence
+// wins, a withdrawal is kept as one, and a host that answers another
+// record, a forged one, or one signed by a key that is not the peer's
+// owner gives nothing.
+func TestPeerRecord(t *testing.T) {
+	w := newWorld(t)
+	farOwner := vtest.NewParty(t, 0x12, 104)
+	far := vtest.NewNet(t, farOwner, 1, 105)
+	for h, root := range vtest.Tracker(farOwner, far).Roots {
+		w.tracker.Roots[h] = root
+	}
+	rec := func(seq, expiry uint64) *vrec.Peering {
+		return vtest.Peering(far.ID, w.net.ID, "2001:db8:a::/48", "2001:db8:b::/48", w.gw.ID, seq, expiry)
+	}
+	ask := func(hosts ...string) (*vlook.Kept, []vlook.HostReport, error) {
+		return w.c.PeerRecord(context.Background(), vlook.PeerRequest{Network: far.ID, OwnerProof: far.Proof, About: w.net.ID, Hosts: hosts})
+	}
+	old := serve(t, one(farOwner.Carry(t, rec(1, vtest.Later))))
+	newer := serve(t, one(farOwner.Carry(t, rec(2, vtest.Later))))
+	got, reps, err := ask(old, newer)
+	if err != nil || got == nil || got.Withdrawn || got.Held.Sequence != 2 || len(reps) != 2 {
+		t.Fatalf("two hosts: %+v %v", got, err)
+	}
+	if p := got.Record.(*vrec.Peering); !p.Exports(netip.MustParsePrefix("2001:db8:b:1::/64")) || p.Network != far.ID || p.Peer != w.net.ID {
+		t.Fatalf("the record: %+v", p)
+	}
+	if got, reps, err := ask(newer, old); err != nil || got.Held.Sequence != 2 || reps[1].Refused[vrec.ReasonSequence] != 1 {
+		t.Fatalf("the older host second: %+v %+v %v", got, reps, err)
+	}
+	// What a host may not pass off as the record.
+	third := vtest.Peering(far.ID, [32]byte{9}, "2001:db8:a::/48", "2001:db8:b::/48", w.gw.ID, 9, vtest.Later)
+	forged := farOwner.Envelope(t, rec(9, vtest.Later))
+	forged[len(forged)-1] ^= 1
+	for name, c := range map[string]struct {
+		proof  []byte
+		reason string
+	}{
+		"a record about a third network":           {farOwner.Carry(t, third), "other_record"},
+		"this network's own record":                {w.owner.Carry(t, vtest.Peering(w.net.ID, far.ID, "2001:db8:b::/48", "", w.gw.ID, 9, vtest.Later)), "other_record"},
+		"a grant":                                  {farOwner.Carry(t, vtest.Grant(far.ID, w.gw.ID, "2001:db8:b::/48", 64, 9, vtest.Later)), vrec.ReasonKind},
+		"signed by this network's owner":           {w.owner.Carry(t, rec(9, vtest.Later)), vrec.ReasonSigner},
+		"signed by the gateway":                    {w.gw.Carry(t, rec(9, vtest.Later)), vrec.ReasonSigner},
+		"a forged signature":                       {farOwner.CarryEnvelope(t, forged), vrec.ReasonSignature},
+		"the owner's record on a stamp of another": {w.gw.CarryEnvelope(t, farOwner.Envelope(t, rec(9, vtest.Later))), vrec.ReasonStamp},
+	} {
+		got, reps, err := ask(serve(t, one(c.proof)))
+		if err != nil || got != nil || reps[0].Refused[c.reason] != 1 {
+			t.Errorf("%s: got %+v, reports %+v, %v", name, got, reps, err)
+		}
+	}
+	// A withdrawal, and hosts that hold nothing or do not answer.
+	gone, _, err := ask(old, serve(t, one(farOwner.Carry(t, rec(3, vtest.Past)))))
+	if err != nil || gone == nil || !gone.Withdrawn || gone.Held.Sequence != 3 {
+		t.Fatalf("a withdrawal: %+v %v", gone, err)
+	}
+	if got, _, err := ask(serve(t, one())); err != nil || got != nil {
+		t.Fatalf("a host with no record: %+v %v", got, err)
+	}
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	if got, reps, err := ask(down.URL, old); err != nil || got == nil || reps[0].Err == nil {
+		t.Fatalf("one host down: %+v %v", got, err)
+	}
+	if _, _, err := ask(down.URL); err == nil {
+		t.Fatal("no host answered and no error")
+	}
+	// The owner is proven first: this network's proof is not the peer's.
+	if _, _, err := w.c.PeerRecord(context.Background(), vlook.PeerRequest{Network: far.ID, OwnerProof: w.net.Proof, About: w.net.ID, Hosts: []string{old}}); vrec.Reason(err) != vrec.ReasonOwner {
+		t.Fatalf("another network's proof: %v", err)
+	}
+	// The asker's floor: a record below the sequence it holds is refused.
+	held := &vrec.Held{Sequence: 5}
+	got, reps, err = w.c.PeerRecord(context.Background(), vlook.PeerRequest{Network: far.ID, OwnerProof: far.Proof, About: w.net.ID, Hosts: []string{newer},
+		Held: func(vrec.Name) *vrec.Held { return held }})
+	if err != nil || got != nil || reps[0].Refused[vrec.ReasonSequence] != 1 {
+		t.Fatalf("below the asker's floor: %+v %+v %v", got, reps, err)
 	}
 }

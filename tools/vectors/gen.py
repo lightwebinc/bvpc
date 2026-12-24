@@ -184,6 +184,7 @@ def key(seed):
 
 
 OWNER = key(0x11)
+OWNER_Y = key(0x12)
 GW_A = key(0x21)
 GW_B = key(0x22)
 PUB_A = compressed(mul(GW_A, G))
@@ -203,17 +204,19 @@ GROUP = hashlib.sha256(b"bvpc vector group").digest()[:16]
 
 
 def grant():
+    """A grant that names its member's site (key 10)."""
     return mp({
         0: bs(b"gwg\x01"), 1: bs(NET_X), 2: bs(PUB_A),
         3: aset([prefix("2001:db8:a::/48", 64), prefix("fd00:a::/32", 48)]),
         4: u(1), 5: u(1), 6: bs(b""), 7: u(64512), 8: u(EXPIRY), 9: u(3),
+        10: bs(b"a"),
     })
 
 
 def grant_border():
-    """A grant with no AS number, an IPv4 prefix beside an IPv6 one, the
-    role border, and a key the format does not define (24, the first key
-    whose head takes two bytes), which a reader keeps."""
+    """A grant with no AS number and no site, an IPv4 prefix beside an IPv6
+    one, the role border, and a key the format does not define (24, the
+    first key whose head takes two bytes), which a reader keeps."""
     return mp({
         0: bs(b"gwg\x01"), 1: bs(NET_X), 2: bs(PUB_B),
         3: aset([prefix("192.0.2.0/24", 28), prefix("2001:db8:e::/48", 64)]),
@@ -222,12 +225,13 @@ def grant_border():
     })
 
 
-def route():
+def route(site=b"a"):
+    """The route record of the gateway the grant names, in the grant's site."""
     return mp({
         0: bs(b"gwo\x01"), 1: bs(NET_X), 2: bs(PUB_A),
         3: aset([prefix("2001:db8:a:1::/64")]),
         4: aset([locator("2001:db8:ffff::a", 8750, 1, 3), locator("2001:db8:ffff::1a", 8750, 1, 1)]),
-        5: u(64512), 6: bs(b"a"), 7: u(100),
+        5: u(64512), 6: bs(site), 7: u(100),
         8: aset([bs(b"blue"), bs(b"edge")]),
         9: aset([mp({1: u(1), 2: bs(b"")})]),
         10: mp({1: bs(b"\x01"), 2: ts("https://gateway.example/channel")}),
@@ -235,10 +239,10 @@ def route():
     })
 
 
-def route_peering():
+def route_peering(net="2001:db8:b::/48"):
     return mp({
         0: bs(b"gwo\x01"), 1: bs(NET_X), 2: bs(PUB_B),
-        3: aset([prefix("2001:db8:b::/48")]),
+        3: aset([prefix(net)]),
         4: aset([locator("2001:db8:ffff::b", 8750, 0, 1)]),
         7: u(100), 8: aset([]),
         9: aset([mp({1: u(4), 2: bs(NET_Y)})]),
@@ -246,20 +250,76 @@ def route_peering():
     })
 
 
-def network():
+def network(period=3600):
     return mp({
         0: bs(b"gwn\x01"), 1: bs(NET_X), 2: ts(CONTROL_X),
         3: mp({1: ts(HALL), 2: bs(ORIGIN), 3: bs(GROUP)}),
-        4: u(1280), 5: u(3600), 6: u(0), 7: u(0), 8: u(EXPIRY), 9: u(1),
+        4: u(1280), 5: u(period), 6: u(0), 7: u(0), 8: u(EXPIRY), 9: u(1),
     })
 
 
 def peering():
+    """Network X about network Y: X accepts one prefix of Y (key 3) and
+    opens one of its own to Y (key 7)."""
     return mp({
         0: bs(b"gwp\x01"), 1: bs(NET_X), 2: bs(NET_Y),
         3: aset([prefix("2001:db8:b::/48", 64)]),
         4: aset([bs(PUB_B)]),
         5: u(EXPIRY), 6: u(2),
+        7: aset([prefix("2001:db8:a::/48", 64)]),
+    })
+
+
+def peering_far():
+    """Network Y about network X, signed by Y's owner: the other record of
+    the pair. It opens its prefix to X no longer than a /56."""
+    return mp({
+        0: bs(b"gwp\x01"), 1: bs(NET_Y), 2: bs(NET_X),
+        3: aset([prefix("2001:db8:a::/48", 64)]),
+        4: aset([bs(PUB_B)]),
+        5: u(EXPIRY), 6: u(1),
+        7: aset([prefix("2001:db8:b::/48", 56)]),
+    })
+
+
+def peering_closed():
+    """A peering record with no export list: it opens nothing."""
+    return mp({
+        0: bs(b"gwp\x01"), 1: bs(NET_Y), 2: bs(NET_X),
+        3: aset([prefix("2001:db8:a::/48", 64)]),
+        4: aset([bs(PUB_B)]),
+        5: u(EXPIRY), 6: u(2),
+    })
+
+
+# --- records a reader refuses ------------------------------------------------
+
+
+def route_border(site):
+    """A route record of the border gateway by its grant, which names no
+    site."""
+    m = {
+        0: bs(b"gwo\x01"), 1: bs(NET_X), 2: bs(PUB_B),
+        3: aset([prefix("2001:db8:e:1::/64")]),
+        4: aset([locator("2001:db8:ffff::b", 8750, 0, 1)]),
+        7: u(100), 8: aset([]),
+        9: aset([mp({1: u(1), 2: bs(b"")})]),
+        11: u(EXPIRY), 12: u(1),
+    }
+    if site:
+        m[6] = bs(site)
+    return mp(m)
+
+
+def peering_empty_export():
+    """An export list that is given and holds nothing: not the one encoding
+    of a record that opens nothing, which leaves key 7 out."""
+    return mp({
+        0: bs(b"gwp\x01"), 1: bs(NET_X), 2: bs(NET_Y),
+        3: aset([prefix("2001:db8:b::/48", 64)]),
+        4: aset([bs(PUB_B)]),
+        5: u(EXPIRY), 6: u(2),
+        7: arr([]),
     })
 
 
@@ -281,7 +341,18 @@ VECTORS = [
     ("route-peering", 3, GW_B, route_peering()),
     ("network", 4, OWNER, network()),
     ("peering", 5, OWNER, peering()),
+    ("peering-far", 5, OWNER_Y, peering_far()),
+    ("peering-closed", 5, OWNER_Y, peering_closed()),
     ("table", 1, OWNER, table()),
+    # Refused by form: the record does not decode.
+    ("refuse-network-period", 4, OWNER, network(86401)),
+    ("refuse-peering-export-empty", 5, OWNER, peering_empty_export()),
+    # Well formed and signed, and refused by the checks, against the grants
+    # and the peering records above.
+    ("refuse-route-site", 3, GW_A, route(b"b")),
+    ("refuse-route-site-none", 3, GW_B, route_border(b"a")),
+    ("refuse-route-export", 3, GW_B, route_peering("2001:db8:b:1::/64")),
+    ("refuse-route-closed", 3, GW_B, route_peering("2001:db8:b::/52")),
 ]
 
 

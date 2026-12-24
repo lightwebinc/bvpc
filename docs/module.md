@@ -2,7 +2,7 @@
 
 An overlay host that mounts this module carries a network's control topic
 and answers for its records. This page covers the carrier a record travels
-in, the one check every holder makes, what the host keeps, the four lookup
+in, the one check every holder makes, what the host keeps, the five lookup
 questions, the client, the settings, and the metrics.
 
 Nothing here is frozen. Every identifier may change until a record is
@@ -53,9 +53,11 @@ runs in this order and stops at the first failure.
 | 7 | the owner is the identity the data topic's ownership proof names (`vrec.ProveOwner`, bcommon `postage` `ProveTopic`) | `not_owner` |
 | 8 | the sequence is not below the one held, and the record is the same if the sequence is | `lower_sequence`, `different_record` |
 | 9 | a route by a grant lies inside its gateway's live grant | `no_authority` |
-| 10 | a route by peering has both peering records and a border grant | `no_peering` |
+| 10 | a route by peering has both peering records and a border grant, and lies inside this network's import list | `no_peering` |
+| 11 | a route by peering lies inside the peer's export list. A peer that exports nothing fails it | `not_exported` |
+| 12 | a route names the site its gateway's grant names, or neither names one | `wrong_site` |
 
-Steps 2 to 6 and 8 are `vrec.Check`, and steps 9 and 10 are
+Steps 2 to 6 and 8 are `vrec.Check`, and steps 9 to 12 are
 `vrec.Authorized`. Every refusal is a `*vrec.Refusal` with its reason.
 `NotYet` marks a refusal that time or another record may lift:
 `unavailable`, `stamp_bump`, `stamp_stale`, `not_owner` when headers have
@@ -74,7 +76,7 @@ peering, this network's peering record for that peer as well.
 |---|---|
 | held, live, and covering the route | admitted, in force |
 | held, expired or withdrawn | admitted, shown as waiting (`vrec.Pending`), decided again at each answer |
-| held, live, and not covering the route | refused for good (`no_authority`, `no_peering`) |
+| held, live, and not covering the route | refused for good (`no_authority`, `no_peering`, `not_exported`, `wrong_site`) |
 | not held | not kept, whatever the route's sequence or expiry. Refused as not yet (`no_authority`, `no_peering`; HTTP 503), so the sender sends the same carrier again once its grant is on the host |
 
 The last row is decided first, before the stamp or any header is looked
@@ -124,7 +126,7 @@ networks do not wait for each other.
 
 ## The lookup
 
-`ls_bvpc` answers four questions. A question is a JSON object.
+`ls_bvpc` answers five questions. A question is a JSON object.
 
 | `q` | Answer | Members |
 |---|---|---|
@@ -132,9 +134,14 @@ networks do not wait for each other.
 | `records` | every record in force | `network`, `after`, `host`, `cursor`, `limit` |
 | `gateway` | the grant and the route records in force for one gateway key | `network`, `gateway`, `after`, `host`, `cursor`, `limit` |
 | `changes` | the records marked after a mark, withdrawals included | `network`, `after`, `host`, `cursor`, `limit` |
+| `peering` | the one peering record the network's owner signed about the network `peer`, or its withdrawal | `network`, `peer`, `limit` |
 
-`network` is a TopicID as 64 lowercase hex characters and `gateway` a key
-as 66. An unknown member, an unknown question and a network the host does
+`network` and `peer` are TopicIDs as 64 lowercase hex characters and
+`gateway` a key as 66. In `peering`, `network` is the network whose owner
+signed the record and `peer` the network the record is about, and the two
+differ. A gateway asks it of the hosts that carry its peer's network: a
+route by peering needs the peer's record, which travels on the peer's
+control topic. An unknown member, an unknown question and a network the host does
 not carry are refused.
 
 An answer is an output list. Each output is a carrier with its sheet, as
@@ -145,7 +152,7 @@ Atomic BEEF, and a context:
 | `mark` | the host's count of changes when it took this record |
 | `host` | the identifier of the state the mark was counted in |
 | `waiting` | a route record whose grant or peering record the host holds and is not live. A hint: the asker decides for itself |
-| `withdrawn` | a record that withdrew its name (`changes` only) |
+| `withdrawn` | a record that withdrew its name (`changes` and `peering` only) |
 | `more` | on the last output: the answer was cut at a bound |
 | `next` | on the last output: the cursor to ask again with |
 | `top` | on the last output: the host's mark when the read began |
@@ -182,6 +189,7 @@ so a host can price a class later on the same interface.
 | `Pages` | one host, one question, each page handed over as it arrives |
 | `All` | one host, one question, every page in one list |
 | `Collect` | every host named, all the records of one network, checked |
+| `PeerRecord` | every host named, the one peering record a peer network's owner signed about the caller's network, checked |
 
 The client reads no answer past `vlook.MaxBody` (about 17.5 MiB, the
 widest form of a 4 MiB answer) and refuses an answer with more records
@@ -204,6 +212,14 @@ does not answer is reported and skipped; no host answering is an error.
 Routes are judged against the grants and peering records of the finished
 view (`View.Routes` gives the ones a gateway may use). The caller's own
 sequences (`Request.Held`) refuse a record that was rolled back.
+
+`PeerRecord` proves the peer network's owner from that network's own
+ownership proof, asks each host the `peering` question, and runs
+`vrec.CheckCarrier` on what it is given under the peer's network and
+owner. It keeps the highest sequence any host gave and hands the record
+back as it stands: in force, expired or withdrawn. A host that answers
+any other record gives nothing. The caller files a live record in
+`vrec.State.Peerings`, or passes it to `Collect` in `Request.Peerings`.
 
 Two different records under one name and one sequence can only come from
 their signer, which signed both, and a host keeps the first it took. So

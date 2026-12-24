@@ -63,7 +63,11 @@ func describe(w io.Writer, k *vlook.Kept) {
 		if r.HasAS {
 			as = fmt.Sprintf("AS %d", r.AS)
 		}
-		say(w, "  grant to %x: %s, %s, %s\n    %s\n", r.Member, roleText(r.Role), as, head, prefixText(r.Prefixes, true))
+		site := "no site"
+		if len(r.Site) > 0 {
+			site = fmt.Sprintf("site %q", r.Site)
+		}
+		say(w, "  grant to %x: %s, %s, %s, %s\n    %s\n", r.Member, roleText(r.Role), as, site, head, prefixText(r.Prefixes, true))
 	case *vrec.Route:
 		at := make([]string, len(r.Locators))
 		for i, l := range r.Locators {
@@ -80,7 +84,11 @@ func describe(w io.Writer, k *vlook.Kept) {
 		for i, b := range r.Borders {
 			bs[i] = fmt.Sprintf("%x", b)
 		}
-		say(w, "  peering with %x: %s\n    imports %s\n    borders %s\n", r.Peer, head, prefixText(r.Import, true), strings.Join(bs, ", "))
+		exports := "nothing: the peer reaches no prefix of this network"
+		if len(r.Export) > 0 {
+			exports = prefixText(r.Export, true)
+		}
+		say(w, "  peering with %x: %s\n    imports %s\n    exports %s\n    borders %s\n", r.Peer, head, prefixText(r.Import, true), exports, strings.Join(bs, ", "))
 	}
 }
 

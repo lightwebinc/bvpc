@@ -599,8 +599,9 @@ func (s *Service) choose(q *vlook.Question, most int) (out []found, top uint64, 
 	}
 	now := s.o.Now()
 	st := s.Index.State(id, [33]byte{}, now)
+	peer := q.PeerID()
 	for class := from; class <= classWithdrawn && len(out) <= most; class++ {
-		if q.Q == vlook.QNetwork && class != classOwner {
+		if (q.Q == vlook.QNetwork || q.Q == vlook.QPeering) && class != classOwner {
 			break
 		}
 		start := after
@@ -620,11 +621,18 @@ func (s *Service) choose(q *vlook.Question, most int) (out []found, top uint64, 
 				if (r.Name.Kind != vrec.KindGrant && r.Name.Kind != vrec.KindRoute) || r.Name.Subject != gw {
 					return true
 				}
+			case vlook.QPeering:
+				if r.Name.Kind != vrec.KindPeering || r.Name.Peer != peer {
+					return true
+				}
 			}
 			is := classOwner
 			switch rt, route := r.Record.(*vrec.Route); {
 			case r.Withdrawn:
-				if q.Q != vlook.QChanges {
+				// A withdrawal answers the two questions an asker keeps a
+				// record by: without it the asker would go on using the
+				// record it holds.
+				if q.Q != vlook.QChanges && q.Q != vlook.QPeering {
 					return true
 				}
 				if route {
@@ -747,8 +755,9 @@ func (s *Service) GetDocumentation() string {
 		"",
 		"Questions are JSON objects with `q` and `network` (a TopicID, 64 hex characters):",
 		"`network` (the network record), `records` (every record in force), `gateway` (the",
-		"grant and the route records of one `gateway` key) and `changes` (records marked",
-		"after `after`, withdrawals included). An answer is a list of carriers with their",
+		"grant and the route records of one `gateway` key), `changes` (records marked",
+		"after `after`, withdrawals included) and `peering` (the one peering record the",
+		"network's owner signed about the network `peer`). An answer is a list of carriers with their",
 		"sheets, the owner's records first, each with a context: the host's `mark` and",
 		"`host`, `waiting`, `withdrawn`, and on the last `more`, `next` and `top`. To page, ask",
 		"again with `cursor` set to `next` and `host` to the host's. Every question is free.",

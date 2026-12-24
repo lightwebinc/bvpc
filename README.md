@@ -16,7 +16,7 @@ uses it.
 | Records | The network record, the member grant, the route record and the peering record; the envelope that signs one; naming and replacement; the checks a holder makes | `vrec` |
 | Carrier check | The carrier a record travels in, and the whole check of one, the same at a host and at a gateway | `vrec` |
 | Overlay module | A topic manager for each control topic, the index of one record a name, and the lookup service `ls_bvpc` | `vmod` |
-| Lookup client | The four questions, and a client that asks several hosts and keeps the highest sequence of each name | `vlook` |
+| Lookup client | The five questions, and a client that asks several hosts and keeps the highest sequence of each name | `vlook` |
 | Engine mount | Registers the module in the Go overlay engine, and the `bvpc-engine` host that carries it; a Go module of its own | `engine` |
 | Command | `bvpc`: create a network, grant, publish routes, peer, show, verify, export a static file and an assertion file | `cmd/bvpc`, `internal/vcli` |
 | Vectors | A second writer of every record and signature, in plain Python, that shares no code with the package | `tools/vectors`, `vrec/testdata` |

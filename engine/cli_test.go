@@ -136,8 +136,8 @@ func TestCommand(t *testing.T) {
 	if strings.Count(out, ": taken") != 2 {
 		t.Fatalf("network create said: %s", out)
 	}
-	bvpc(t, 0, with(both, "grant", "-home", owner.dir, "-member", gwA.id, "-prefix", "2001:db8:a::/48,64", "-as", "64512")...)
-	bvpc(t, 0, with(both, "grant", "-home", owner.dir, "-member", gwB.id, "-prefix", "2001:db8:b::/48,64")...)
+	bvpc(t, 0, with(both, "grant", "-home", owner.dir, "-member", gwA.id, "-prefix", "2001:db8:a::/48,64", "-as", "64512", "-site", "a")...)
+	bvpc(t, 0, with(both, "grant", "-home", owner.dir, "-member", gwB.id, "-prefix", "2001:db8:b::/48,64", "-site", "b")...)
 	// A gateway signs no grant, and a route outside its grant is refused
 	// before a stamp is used.
 	_, errOut := bvpc(t, 1, with(both, "grant", "-home", gwA.dir, "-member", gwA.id, "-prefix", "2001:db8:c::/48")...)
@@ -254,6 +254,129 @@ func TestCommand(t *testing.T) {
 	// verify.
 	if out, _ = bvpc(t, 0, with(both, "verify")...); strings.Count(out, "good ") != 2 {
 		t.Fatalf("verify after the withdrawals said: %s", out)
+	}
+}
+
+// TestPeering peers two networks with the command alone, against two
+// overlay hosts that carry both: a border gateway's route for the peer's
+// prefix is signed only inside this network's import list and the peer's
+// export list, which the command reads from the peer's own peering record
+// through the lookup. A peer that exports nothing is reached nowhere.
+func TestPeering(t *testing.T) {
+	dir := t.TempDir()
+	roots := map[uint32]chainhash.Hash{}
+	ownerX := newCLIHome(t, filepath.Join(dir, "owner-x"), 201, roots)
+	ownerY := newCLIHome(t, filepath.Join(dir, "owner-y"), 202, roots)
+	gw := newCLIHome(t, filepath.Join(dir, "gw"), 203, roots)
+	netX, netY := vtest.NewNet(t, ownerX.party(t), 1, 100), vtest.NewNet(t, ownerY.party(t), 1, 101)
+	roots[netX.Height], roots[netY.Height] = *netX.Sheet.TxID(), *netY.Sheet.TxID()
+	hdrs := hosttest.NewHeaders(t, 300, roots)
+	proofX, proofY := filepath.Join(dir, "x.proof"), filepath.Join(dir, "y.proof")
+	for path, b := range map[string][]byte{proofX: netX.Proof, proofY: netY.Proof} {
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, h := range []*cliHome{ownerX, ownerY, gw} {
+		in := h.dir + ".sheet"
+		if err := os.WriteFile(in, h.sheet, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		bvpc(t, 0, "sheet", "add", "-home", h.dir, "-in", in, "-headers", hdrs.URL())
+	}
+	host := func() *hosttest.Host {
+		return hosttest.New(t, hosttest.Options{Modules: []string{engine.Name}, Headers: hdrs, Settings: map[string]string{
+			"OVERLAY_TOPICS": vrec.CarryName(netX.ID) + "," + vrec.CarryName(netY.ID),
+			"BVPC_NETWORKS":  netX.Topic + "=" + proofX + "," + netY.Topic + "=" + proofY, "BVPC_STATE_DIR": t.TempDir()}})
+	}
+	a, b := host(), host()
+	hosts := []string{"-host", a.URL(), "-host", b.URL()}
+	x := append([]string{"-topic", netX.Topic, "-topic-proof", proofX, "-headers", hdrs.URL()}, hosts...)
+	y := append([]string{"-topic", netY.Topic, "-topic-proof", proofY, "-headers", hdrs.URL()}, hosts...)
+	with := func(nw []string, args ...string) []string { return append(args, nw...) }
+	left := func() string {
+		t.Helper()
+		out, _ := bvpc(t, 0, "home", "show", "-home", gw.dir)
+		return regexp.MustCompile(`\d+ record stamps left`).FindString(out)
+	}
+
+	bvpc(t, 0, with(x, "grant", "-home", ownerX.dir, "-member", gw.id, "-prefix", "2001:db8:a::/48,64", "-role", "border", "-site", "edge")...)
+	_, errOut := bvpc(t, 0, with(x, "peer", "-home", ownerX.dir, "-peer", netY.Topic, "-import", "2001:db8:b::/48,64", "-export", "2001:db8:a::/48,64", "-export", "2001:db8:f::/48", "-border", gw.id)...)
+	if !strings.Contains(errOut, "the exported prefix 2001:db8:f::/48 lies inside no grant in force") || strings.Contains(errOut, "2001:db8:a::/48 lies") {
+		t.Fatalf("peer said: %s", errOut)
+	}
+	if out, _ := bvpc(t, 0, with(x, "show")...); !strings.Contains(out, "exports 2001:db8:a::/48 (to /64), 2001:db8:f::/48 (to /48)") ||
+		!strings.Contains(out, "border, no AS number, site \"edge\"") {
+		t.Fatalf("show:\n%s", out)
+	}
+	route := func(prefix string, more ...string) []string {
+		return with(x, append([]string{"route", "publish", "-home", gw.dir, "-prefix", prefix, "-locator", "[2001:db8:ffff::b]:8750",
+			"-peer", netY.Topic}, more...)...)
+	}
+	peerProof := []string{"-peer-topic-proof", proofY}
+	// The peer's record is checked against the peer's own proof, so the
+	// command asks for it.
+	if _, errOut = bvpc(t, 2, route("2001:db8:b:1::/64")...); !strings.Contains(errOut, "-peer-topic-proof is required") {
+		t.Fatalf("a route by peering with no proof of the peer: %s", errOut)
+	}
+	if _, errOut = bvpc(t, 1, route("2001:db8:b:1::/64", "-peer-topic-proof", proofX)...); !strings.Contains(errOut, "the peer's peering record") {
+		t.Fatalf("a route by peering with another network's proof: %s", errOut)
+	}
+	before := left()
+	// The peer has signed nothing yet: the route is taken and waits.
+	if _, errOut = bvpc(t, 0, route("2001:db8:b:1::/64", peerProof...)...); !strings.Contains(errOut, "it waits until they do") {
+		t.Fatalf("a route before the peer's record: %s", errOut)
+	}
+	if out, _ := bvpc(t, 0, with(x, "show")...); !strings.Contains(out, "routes waiting for their authority (1):") || !strings.Contains(out, "site \"edge\"") {
+		t.Fatalf("show with the route waiting:\n%s", out)
+	}
+	// The peer names the border and exports nothing: closed by default.
+	peerY := func(exports ...string) string {
+		t.Helper()
+		args := []string{"peer", "-home", ownerY.dir, "-peer", netX.Topic, "-import", "2001:db8:a::/48,64", "-border", gw.id}
+		for _, e := range exports {
+			args = append(args, "-export", e)
+		}
+		_, errOut := bvpc(t, 0, with(y, args...)...)
+		return errOut
+	}
+	if errOut = peerY(); !strings.Contains(errOut, "no -export: the record opens nothing") {
+		t.Fatalf("a peering with no export list said: %s", errOut)
+	}
+	if out, _ := bvpc(t, 0, with(y, "show")...); !strings.Contains(out, "exports nothing") {
+		t.Fatalf("show of the peer:\n%s", out)
+	}
+	before = left()
+	refusedRoute := func(name, want string, args []string) {
+		t.Helper()
+		if _, errOut := bvpc(t, 1, args...); !strings.Contains(errOut, "a holder would refuse this route") || !strings.Contains(errOut, want) {
+			t.Fatalf("%s: %s", name, errOut)
+		}
+		if got := left(); got != before {
+			t.Fatalf("%s: a refused route used a stamp: %s, was %s", name, got, before)
+		}
+	}
+	refusedRoute("the peer exports nothing", "does not export", route("2001:db8:b:1::/64", peerProof...))
+	// The route that waited is not in force either: the hosts hold both
+	// records now, and the peer's opens nothing.
+	if out, _ := bvpc(t, 0, with(x, "show")...); !strings.Contains(out, "routes waiting for their authority (1):") {
+		t.Fatalf("show with the peer closed:\n%s", out)
+	}
+	// The peer opens half of its prefix.
+	peerY("2001:db8:b:8000::/49,64")
+	refusedRoute("outside the export list", "2001:db8:b:1::/64 is not in the export list", route("2001:db8:b:1::/64", peerProof...))
+	// The peer opens the prefix: the route is signed, in its grant's site.
+	peerY("2001:db8:b::/48,64")
+	refusedRoute("outside the import list", "is not in the import list", route("2001:db8:c:1::/64", peerProof...))
+	refusedRoute("another site", "names the site \"other\"", route("2001:db8:b:1::/64", append(peerProof, "-site", "other")...))
+	out, errOut := bvpc(t, 0, route("2001:db8:b:1::/64", append(peerProof, "-peer-host", a.URL())...)...)
+	if strings.Contains(errOut, "waits") || strings.Count(out, ": taken") != 2 {
+		t.Fatalf("a route inside both lists said: %s%s", out, errOut)
+	}
+	// The peer withdraws: the next route waits again.
+	bvpc(t, 0, with(y, "peer", "withdraw", "-home", ownerY.dir, "-peer", netX.Topic)...)
+	if _, errOut = bvpc(t, 0, route("2001:db8:b:1::/64", peerProof...)...); !strings.Contains(errOut, "it waits until they do") {
+		t.Fatalf("a route after the peer withdrew: %s", errOut)
 	}
 }
 

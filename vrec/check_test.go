@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -288,11 +289,12 @@ func TestNameOf(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if prev, ok := names[n]; ok {
+		// The peer's two records are one name: the second replaces the first.
+		if prev, ok := names[n]; ok && v.signer != 0x12 {
 			t.Fatalf("%s and %s share a name", prev, v.name)
 		}
 		names[n] = v.name
-		if n.Network != netX || n.Kind != v.rec.Kind() {
+		if n.Network != NetworkOf(v.rec) || (n.Network != netX) != (v.signer == 0x12) || n.Kind != v.rec.Kind() {
 			t.Fatalf("%s: %+v", v.name, n)
 		}
 	}
@@ -394,6 +396,19 @@ func TestAuthorized(t *testing.T) {
 		{"two prefixes of one grant", func(r *Route) { r.Prefixes = append(r.Prefixes, rp("fd00:a:1::/48")) }, nil, nil},
 		{"grant to a border gateway", nil, func(s *State) { s.Grants[nameGrantA].Role = RoleBorder }, nil},
 		{"grant one second from expiry", nil, func(s *State) { s.Grants[nameGrantA].Expiry = at + 1 }, nil},
+		// The grant carries the site: a route names that site and no other.
+		{"a site its grant does not name", func(r *Route) { r.Site = []byte("b") }, nil, ErrSite},
+		{"a site, under a grant that names none", nil, func(s *State) { s.Grants[nameGrantA].Site = nil }, ErrSite},
+		{"no site, under a grant that names one", func(r *Route) { r.Site = nil }, nil, ErrSite},
+		{"a site that only starts as the grant's", func(r *Route) { r.Site = []byte("ab") }, nil, ErrSite},
+		// Another member's grant names the site: an overlapping grant does
+		// not let this gateway name itself into it.
+		{"another member's site", func(r *Route) { r.Site = []byte("z") }, func(s *State) {
+			s.Grants[nameGrantB].Site, s.Grants[nameGrantB].Prefixes = []byte("z"), s.Grants[nameGrantA].Prefixes
+		}, ErrSite},
+		{"a prefix outside the grant, in the wrong site", func(r *Route) { r.Site, r.Prefixes = []byte("b"), []Prefix{rp("2001:db8:c::/64")} }, nil, ErrAuthority},
+		{"no site in either", func(r *Route) { r.Site = nil }, func(s *State) { s.Grants[nameGrantA].Site = nil }, nil},
+		{"a site of 32 bytes in both", func(r *Route) { r.Site = make([]byte, MaxSite) }, func(s *State) { s.Grants[nameGrantA].Site = make([]byte, MaxSite) }, nil},
 		{"route one second from expiry", func(r *Route) { r.Expiry = at + 1 }, nil, nil},
 	}
 	for _, c := range grantCases {
@@ -438,7 +453,24 @@ func TestAuthorized(t *testing.T) {
 		{"a gateway named by no peering record", func(r *Route) { r.Gateway = gwA }, func(s *State) { s.Grants[nameGrantA].Role = RoleBorder }, ErrPeering},
 		{"short peer", func(r *Route) { r.Authority[0].Evidence = netY[:31] }, nil, ErrField},
 		{"no clock", nil, func(s *State) { s.Now = time.Time{} }, ErrNoClock},
-		{"a longer imported prefix", func(r *Route) { r.Prefixes = []Prefix{rp("2001:db8:b:1::/64")} }, nil, nil},
+		// The export list of the peer's record bounds where this network
+		// may send: closed by default.
+		{"prefix longer than the export's maximum", func(r *Route) { r.Prefixes = []Prefix{rp("2001:db8:b:1::/64")} }, nil, ErrExport},
+		{"the peer exports nothing", nil, func(s *State) { s.Peerings[nameTheirs].Export = nil }, ErrExport},
+		{"the peer exports another prefix", nil, func(s *State) { s.Peerings[nameTheirs].Export = []Prefix{gp("2001:db8:c::/48", 64)} }, ErrExport},
+		{"the peer exports a part of the prefix", nil, func(s *State) { s.Peerings[nameTheirs].Export = []Prefix{gp("2001:db8:b::/49", 64)} }, ErrExport},
+		{"only this network exports the prefix", nil, func(s *State) {
+			s.Peerings[nameOurs].Export, s.Peerings[nameTheirs].Export = s.Peerings[nameTheirs].Export, nil
+		}, ErrExport},
+		{"one prefix of two not exported", func(r *Route) { r.Prefixes = append(r.Prefixes, rp("2001:db8:b:8000::/49")) },
+			func(s *State) { s.Peerings[nameTheirs].Export = []Prefix{gp("2001:db8:b::/49", 56)} }, ErrExport},
+		{"neither imported nor exported", func(r *Route) { r.Prefixes = []Prefix{rp("2001:db8:c::/48")} }, nil, ErrPeering},
+		{"a site, under a border's grant that names none", func(r *Route) { r.Site = []byte("a") }, nil, ErrSite},
+		{"a site its border's grant does not name", func(r *Route) { r.Site = []byte("a") }, func(s *State) { s.Grants[nameGrantB].Site = []byte("b") }, ErrSite},
+		{"no site, under a border's grant that names one", nil, func(s *State) { s.Grants[nameGrantB].Site = []byte("b") }, ErrSite},
+		{"the site of its border's grant", func(r *Route) { r.Site = []byte("b") }, func(s *State) { s.Grants[nameGrantB].Site = []byte("b") }, nil},
+		{"this network exports nothing", nil, func(s *State) { s.Peerings[nameOurs].Export = nil }, nil},
+		{"a longer imported and exported prefix", func(r *Route) { r.Prefixes = []Prefix{rp("2001:db8:b:100::/56")} }, nil, nil},
 		{"a second border among several", nil, func(s *State) {
 			s.Peerings[nameOurs].Borders = [][33]byte{gwA, gwB}
 			s.Peerings[nameTheirs].Borders = [][33]byte{gwB, owner}
@@ -462,11 +494,133 @@ func TestAuthorized(t *testing.T) {
 	z := [32]byte{9}
 	s := state()
 	s.Peerings = nil
+	open := []Prefix{gp("2001:db8:b::/48", 64)}
 	put(s,
-		&Peering{Network: netY, Peer: z, Import: []Prefix{gp("2001:db8:b::/48", 64)}, Borders: [][33]byte{gwB}, Expiry: vecExpiry, Sequence: 1},
-		&Peering{Network: z, Peer: netY, Import: []Prefix{gp("2001:db8:b::/48", 64)}, Borders: [][33]byte{gwB}, Expiry: vecExpiry, Sequence: 1})
+		&Peering{Network: netY, Peer: z, Import: open, Export: open, Borders: [][33]byte{gwB}, Expiry: vecExpiry, Sequence: 1},
+		&Peering{Network: z, Peer: netY, Import: open, Export: open, Borders: [][33]byte{gwB}, Expiry: vecExpiry, Sequence: 1})
 	if err := Authorized(vecRoutePeering(), s); !errors.Is(err, ErrPeering) {
 		t.Fatalf("a third network's peering: %v", err)
+	}
+}
+
+// TestRefusedVectors holds the checks to the vectors the independent
+// generator wrote for what a reader refuses: two by their form, and four
+// that are well formed and signed and fail against the grants and the
+// peering records of the other vectors.
+func TestRefusedVectors(t *testing.T) {
+	form := []struct {
+		name string
+		kind uint8
+		want error
+	}{
+		{"refuse-network-period", KindNetwork, record.ErrRange},
+		{"refuse-peering-export-empty", KindPeering, record.ErrList},
+	}
+	for _, c := range form {
+		if _, err := Decode(c.kind, readHex(t, c.name+".body.hex")); !errors.Is(err, c.want) {
+			t.Errorf("%s: decoded: %v", c.name, err)
+		}
+		s := stateFor(owner)
+		s.Owner = owner
+		if _, err := Check(readHex(t, c.name+".hex"), s); !errors.Is(err, c.want) {
+			t.Errorf("%s: checked: %v", c.name, err)
+		}
+	}
+	checks := []struct {
+		name   string
+		signer [33]byte
+		state  func(*State)
+		want   error
+		reason string
+	}{
+		{"refuse-route-site", gwA, nil, ErrSite, ReasonSite},
+		{"refuse-route-site-none", gwB, nil, ErrSite, ReasonSite},
+		{"refuse-route-export", gwB, nil, ErrExport, ReasonExport},
+		{"refuse-route-closed", gwB, func(s *State) { put(s, vecPeeringClosed()) }, ErrExport, ReasonExport},
+	}
+	for _, c := range checks {
+		env := readHex(t, c.name+".hex")
+		s := state()
+		s.Stamp = c.signer
+		if c.state != nil {
+			c.state(s)
+		}
+		got, err := Check(env, s)
+		if err != nil {
+			t.Errorf("%s: the record is well formed and signed: %v", c.name, err)
+			continue
+		}
+		rt := got.Record.(*Route)
+		err = Authorized(rt, s)
+		if !errors.Is(err, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, err, c.want)
+		}
+		// Its records are held and live, so it does not wait: it is refused.
+		if Pending(rt, s) || refuseRecord(err, env).Reason != c.reason {
+			t.Errorf("%s: pending %v, reason %q", c.name, Pending(rt, s), refuseRecord(err, env).Reason)
+		}
+	}
+	// The same route is good against the record that opens its prefix.
+	rt, _ := DecodeRoute(readHex(t, "refuse-route-closed.body.hex"))
+	if err := Authorized(rt, state()); err != nil {
+		t.Fatalf("a /52 under an export to /56: %v", err)
+	}
+}
+
+// TestCrosses: the two questions a border gateway asks of a pair of
+// peering records for one packet.
+func TestCrosses(t *testing.T) {
+	a := netip.MustParseAddr
+	x, y := vecPeering(), vecPeeringFar()
+	srcX, dstY := a("2001:db8:a:1::1"), a("2001:db8:b:1::1")
+	type c struct {
+		name     string
+		from, to *Peering
+		src, dst netip.Addr
+		at       time.Time
+		want     error
+	}
+	expired := vecPeering()
+	expired.Expiry = uint64(now.Unix()) //nolint:gosec // positive
+	third := vecPeeringFar()
+	third.Peer = [32]byte{7}
+	v4x, v4y := vecPeering(), vecPeeringFar()
+	v4x.Export, v4y.Import = []Prefix{gp("192.0.2.0/24", 32)}, []Prefix{gp("192.0.2.0/24", 32)}
+	v4y.Export = []Prefix{gp("198.51.100.0/24", 32)}
+	cases := []c{
+		{"from this network to the peer", x, y, srcX, dstY, now, nil},
+		{"from the peer to this network", y, x, dstY, srcX, now, nil},
+		{"a destination past the export's maximum length is an address inside it", x, y, srcX, a("2001:db8:b:ffff::1"), now, nil},
+		{"IPv4", v4x, v4y, a("192.0.2.9"), a("198.51.100.9"), now, nil},
+		{"IPv4 written as IPv6", v4x, v4y, a("::ffff:192.0.2.9"), a("::ffff:198.51.100.9"), now, nil},
+		{"a source the far network does not import", x, y, a("2001:db8:e::1"), dstY, now, ErrPeering},
+		{"a source of the far network itself", x, y, dstY, dstY, now, ErrPeering},
+		{"a destination outside the export list", x, y, srcX, a("2001:db8:c::1"), now, ErrExport},
+		{"a destination this network exports and the far one does not", x, y, srcX, srcX, now, ErrExport},
+		{"an empty export list", x, vecPeeringClosed(), srcX, dstY, now, ErrExport},
+		{"an empty export list on the sending side", vecPeeringClosed(), x, dstY, srcX, now, nil},
+		{"another family", x, y, a("192.0.2.1"), dstY, now, ErrPeering},
+		{"no record of the far network", x, nil, srcX, dstY, now, ErrPeering},
+		{"no record of this network", nil, y, srcX, dstY, now, ErrPeering},
+		{"the same record twice", x, x, srcX, dstY, now, ErrPeering},
+		{"a record with a third network", x, third, srcX, dstY, now, ErrPeering},
+		{"this network's record expired", expired, y, srcX, dstY, now, ErrPeering},
+		{"the far record expired", y, expired, dstY, srcX, now, ErrPeering},
+		{"both expired", x, y, srcX, dstY, time.Unix(vecExpiry, 0), ErrPeering},
+		{"an address with a zone", x, y, srcX, a("2001:db8:b::1%eth0"), now, ErrExport},
+		{"no address", x, y, netip.Addr{}, dstY, now, ErrPeering},
+	}
+	for _, c := range cases {
+		if err := Crosses(c.from, c.to, c.src, c.dst, c.at); !errors.Is(err, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, err, c.want)
+		}
+	}
+	if !y.Exports(netip.MustParsePrefix("2001:db8:b:100::/56")) || y.Exports(netip.MustParsePrefix("2001:db8:b:1::/64")) ||
+		y.Exports(netip.MustParsePrefix("2001:db8::/32")) || vecPeeringClosed().Exports(netip.MustParsePrefix("2001:db8:b::/48")) {
+		t.Fatal("Exports")
+	}
+	if !y.AcceptsAddr(srcX) || y.AcceptsAddr(dstY) || !y.ExportsAddr(dstY) || y.ExportsAddr(srcX) || vecPeeringClosed().ExportsAddr(dstY) {
+		t.Fatal("AcceptsAddr, ExportsAddr")
 	}
 }
 
@@ -563,15 +717,20 @@ func FuzzDecodeGrant(f *testing.F) {
 }
 
 func FuzzDecodeRoute(f *testing.F) {
-	fuzzRecord(f, KindRoute, "route.body.hex", "route-peering.body.hex")
+	fuzzRecord(f, KindRoute, "route.body.hex", "route-peering.body.hex", "refuse-route-site-none.body.hex")
 }
 
-func FuzzDecodeNetwork(f *testing.F) { fuzzRecord(f, KindNetwork, "network.body.hex") }
+func FuzzDecodeNetwork(f *testing.F) {
+	fuzzRecord(f, KindNetwork, "network.body.hex", "refuse-network-period.body.hex")
+}
 
-func FuzzDecodePeering(f *testing.F) { fuzzRecord(f, KindPeering, "peering.body.hex") }
+func FuzzDecodePeering(f *testing.F) {
+	fuzzRecord(f, KindPeering, "peering.body.hex", "peering-far.body.hex", "peering-closed.body.hex", "refuse-peering-export-empty.body.hex")
+}
 
 func FuzzCheck(f *testing.F) {
-	fuzzSeeds(f, "grant.hex", "grant-border.hex", "route.hex", "route-peering.hex", "network.hex", "peering.hex")
+	fuzzSeeds(f, "grant.hex", "grant-border.hex", "route.hex", "route-peering.hex", "network.hex", "peering.hex",
+		"peering-far.hex", "peering-closed.hex", "refuse-route-site.hex", "refuse-route-export.hex")
 	f.Fuzz(func(t *testing.T, b []byte) {
 		e, err := Parse(b)
 		if err != nil {

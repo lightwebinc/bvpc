@@ -113,6 +113,8 @@ const (
 	ReasonDifferent   = "different_record"
 	ReasonAuthority   = "no_authority"
 	ReasonPeering     = "no_peering"
+	ReasonSite        = "wrong_site"
+	ReasonExport      = "not_exported"
 )
 
 var stampCodes = []verify.Code{verify.RefusedDecode, verify.RefusedMineable, verify.RefusedUnlocking, verify.RefusedSig,
@@ -130,7 +132,7 @@ var Reasons = func() []string {
 		out = append(out, stampReason(c))
 	}
 	return append(out, ReasonForm, ReasonKind, ReasonStamp, ReasonSignature, ReasonField, ReasonNetwork, ReasonSigner,
-		ReasonOwner, ReasonSequence, ReasonDifferent, ReasonAuthority, ReasonPeering)
+		ReasonOwner, ReasonSequence, ReasonDifferent, ReasonAuthority, ReasonPeering, ReasonSite, ReasonExport)
 }()
 
 // Refusal is why a carrier was not taken. NotYet says the verdict could
@@ -195,6 +197,10 @@ func refuseRecord(err error, env []byte) *Refusal {
 		r.Reason = ReasonAuthority
 	case errors.Is(err, ErrPeering):
 		r.Reason = ReasonPeering
+	case errors.Is(err, ErrSite):
+		r.Reason = ReasonSite
+	case errors.Is(err, ErrExport):
+		r.Reason = ReasonExport
 	default:
 		r.Reason = ReasonField
 		if _, perr := Parse(env); perr != nil {
