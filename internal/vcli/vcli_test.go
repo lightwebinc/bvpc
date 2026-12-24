@@ -87,9 +87,18 @@ func TestBuildGrant(t *testing.T) {
 		t.Fatalf("%+v %v", g, err)
 	}
 	a.Role, a.AS = "member", 0
-	if g, err = buildGrant(net, a, 1, 2_000_000_000); err != nil || g.Role != vrec.RoleGateway || g.HasAS {
+	if g, err = buildGrant(net, a, 1, 2_000_000_000); err != nil || g.Role != vrec.RoleGateway || g.HasAS || len(g.Site) != 0 {
 		t.Fatalf("%+v %v", g, err)
 	}
+	a.Site = "east"
+	if g, err = buildGrant(net, a, 1, 2_000_000_000); err != nil || string(g.Site) != "east" {
+		t.Fatalf("a grant with a site: %+v %v", g, err)
+	}
+	a.Site = strings.Repeat("s", vrec.MaxSite+1)
+	if _, err = buildGrant(net, a, 1, 2_000_000_000); err == nil {
+		t.Fatal("a grant with a site of 33 bytes: built")
+	}
+	a.Site = ""
 	// A public AS number, a role nobody has, a maximum length below the
 	// prefix: each refused.
 	for name, bad := range map[string]grantArgs{
@@ -149,19 +158,32 @@ func TestPeeringClash(t *testing.T) {
 	}
 	borders := [][33]byte{key(0x22)}
 	for _, imp := range []string{"2001:db8:a::/48", "2001:db8:a:5::/64", "2001:db8::/32", "192.0.2.128/25"} {
-		_, err := buildPeering(net, peer, prefixes(t, true, imp), borders, own, 1, 2_000_000_000)
+		_, err := buildPeering(net, peer, prefixes(t, true, imp), nil, borders, own, 1, 2_000_000_000)
 		if !errors.Is(err, errClash) {
 			t.Errorf("import %s: %v, want the clash refused", imp, err)
 		}
 	}
-	p, err := buildPeering(net, peer, prefixes(t, true, "2001:db8:b::/48,64", "198.51.100.0/24"), borders, own, 2, 2_000_000_000)
-	if err != nil || p.Sequence != 2 || len(p.Import) != 2 {
+	p, err := buildPeering(net, peer, prefixes(t, true, "2001:db8:b::/48,64", "198.51.100.0/24"), prefixes(t, true, "2001:db8:a::/48,64"), borders, own, 2, 2_000_000_000)
+	if err != nil || p.Sequence != 2 || len(p.Import) != 2 || len(p.Export) != 1 || !p.Exports(netip.MustParsePrefix("2001:db8:a:1::/64")) {
 		t.Fatalf("%+v %v", p, err)
 	}
-	if _, err := buildPeering(net, net, prefixes(t, true, "2001:db8:b::/48"), borders, nil, 1, 2_000_000_000); err == nil {
+	// No export list is a record that opens nothing; an export that
+	// overlaps the import list is a clash.
+	if p, err = buildPeering(net, peer, prefixes(t, true, "2001:db8:b::/48"), nil, borders, own, 3, 2_000_000_000); err != nil || len(p.Export) != 0 {
+		t.Fatalf("a peering with no export list: %+v %v", p, err)
+	}
+	for _, ex := range []string{"2001:db8:b::/48", "2001:db8:b:1::/64", "2001:db8::/32"} {
+		if _, err := buildPeering(net, peer, prefixes(t, true, "2001:db8:b::/48"), prefixes(t, true, ex), borders, nil, 1, 2_000_000_000); !errors.Is(err, errClash) {
+			t.Errorf("export %s over the import list: %v, want the clash refused", ex, err)
+		}
+	}
+	if got := ungranted(prefixes(t, true, "2001:db8:a:1::/64", "2001:db8:f::/48", "192.0.2.0/25", "2001:db8::/32"), own); strings.Join(got, " ") != "2001:db8::/32 2001:db8:f::/48" {
+		t.Errorf("ungranted: %v", got)
+	}
+	if _, err := buildPeering(net, net, prefixes(t, true, "2001:db8:b::/48"), nil, borders, nil, 1, 2_000_000_000); err == nil {
 		t.Error("a network peering with itself: built")
 	}
-	if _, err := buildPeering(net, peer, prefixes(t, true, "2001:db8:b::/48"), nil, nil, 1, 2_000_000_000); err == nil {
+	if _, err := buildPeering(net, peer, prefixes(t, true, "2001:db8:b::/48"), nil, nil, nil, 1, 2_000_000_000); err == nil {
 		t.Error("a peering with no border: built")
 	}
 }
@@ -174,7 +196,7 @@ func TestWithdrawal(t *testing.T) {
 	g := vtest.Grant(net, key(0x21), "2001:db8:a::/48", 64, 4, vtest.Later)
 	loc, _ := parseLocator("[2001:db8:ffff::a]:8750")
 	rt, _ := buildRoute(net, key(0x21), routeArgs{Prefixes: prefixes(t, false, "2001:db8:a:1::/64"), Locators: []vrec.Locator{loc}}, 2, vtest.Later)
-	p, _ := buildPeering(net, [32]byte{2}, prefixes(t, true, "2001:db8:b::/48"), [][33]byte{key(0x22)}, nil, 1, vtest.Later)
+	p, _ := buildPeering(net, [32]byte{2}, prefixes(t, true, "2001:db8:b::/48"), prefixes(t, true, "2001:db8:a::/48"), [][33]byte{key(0x22)}, nil, 1, vtest.Later)
 	for _, r := range []vrec.Record{g, rt, p, &vrec.Network{Network: net, Sequence: 1, Expiry: vtest.Later}} {
 		w, err := withdrawal(r, vrec.SequenceOf(r)+1)
 		if err != nil {
@@ -361,7 +383,7 @@ func TestOffline(t *testing.T) {
 	nw := w.network()
 	run(t, 0, append([]string{"network", "create", "-home", w.owner, "-out", f("network"),
 		"-group-hall", "bvpc_abcdefghij", "-group-origin", strings.Repeat("ab", 36), "-group-id", strings.Repeat("cd", 16)}, nw...)...)
-	run(t, 0, append([]string{"grant", "-home", w.owner, "-out", f("grant"), "-member", gw, "-prefix", "2001:db8:a::/48,64", "-as", "64512"}, nw...)...)
+	run(t, 0, append([]string{"grant", "-home", w.owner, "-out", f("grant"), "-member", gw, "-prefix", "2001:db8:a::/48,64", "-as", "64512", "-site", "a"}, nw...)...)
 	out, _ := run(t, 0, append([]string{"route", "publish", "-home", w.gw, "-out", f("route"), "-prefix", "2001:db8:a:1::/64",
 		"-locator", "[2001:db8:ffff::a]:8750", "-site", "a"}, nw...)...)
 	if !strings.Contains(out, "sequence 1") || !strings.Contains(out, "15 stamps left") {

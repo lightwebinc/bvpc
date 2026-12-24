@@ -264,6 +264,18 @@ func Route(net [32]byte, gateway [33]byte, prefix string, seq, expiry uint64) *v
 		Preference: vrec.DefaultPreference, Authority: []vrec.Authority{{Kind: vrec.EvidenceGrant}}, Expiry: expiry, Sequence: seq}
 }
 
+// Peering is a network's peering record about a peer: one prefix of the
+// peer it accepts, one of its own it opens (none when export is ""), and
+// one border gateway.
+func Peering(net, peer [32]byte, imp, export string, border [33]byte, seq, expiry uint64) *vrec.Peering {
+	p := &vrec.Peering{Network: net, Peer: peer, Import: []vrec.Prefix{{Prefix: netip.MustParsePrefix(imp), MaxLen: 64}},
+		Borders: [][33]byte{border}, Expiry: expiry, Sequence: seq}
+	if export != "" {
+		p.Export = []vrec.Prefix{{Prefix: netip.MustParsePrefix(export), MaxLen: 64}}
+	}
+	return p
+}
+
 // NetworkRecord is a network's record.
 func NetworkRecord(n *Net, seq, expiry uint64) *vrec.Network {
 	sheet, _, _ := postage.ParseTopicName(n.Topic)

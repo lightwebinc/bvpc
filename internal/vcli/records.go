@@ -136,11 +136,13 @@ type grantArgs struct {
 	Role string
 	// AS is the member's AS number; zero is none.
 	AS uint64
+	// Site is the site the member's gateway belongs to; empty is none.
+	Site string
 }
 
 // buildGrant is the owner's grant to one member.
 func buildGrant(network [32]byte, a grantArgs, seq, exp uint64) (*vrec.Grant, error) {
-	g := &vrec.Grant{Network: network, Member: a.Member, Prefixes: a.Prefixes, Evidence: vrec.EvidenceGrant, Expiry: exp, Sequence: seq}
+	g := &vrec.Grant{Network: network, Member: a.Member, Prefixes: a.Prefixes, Evidence: vrec.EvidenceGrant, Site: []byte(a.Site), Expiry: exp, Sequence: seq}
 	switch a.Role {
 	case "member", "":
 		g.Role = vrec.RoleGateway
@@ -206,15 +208,24 @@ func buildRoute(network [32]byte, gateway [33]byte, a routeArgs, seq, exp uint64
 // errClash is a peering refused because the prefixes clash.
 var errClash = errors.New("peering refused: the prefixes clash")
 
-// buildPeering is the owner's peering record with another network. It is
-// refused when a prefix of the import list overlaps a prefix this network
-// has granted to a member: two networks whose prefixes clash do not peer.
-// own are this network's grants in force.
-func buildPeering(network, peer [32]byte, imports []vrec.Prefix, borders [][33]byte, own []*vrec.Grant, seq, exp uint64) (*vrec.Peering, error) {
+// buildPeering is the owner's peering record with another network: the
+// peer's prefixes this network accepts (imports) and its own prefixes it
+// opens to the peer (exports; none opens nothing). It is refused when a
+// prefix of the import list overlaps a prefix this network has granted to
+// a member, or one it exports: two networks whose prefixes clash do not
+// peer. own are this network's grants in force.
+func buildPeering(network, peer [32]byte, imports, exports []vrec.Prefix, borders [][33]byte, own []*vrec.Grant, seq, exp uint64) (*vrec.Peering, error) {
 	if peer == network {
 		return nil, errors.New("a network does not peer with itself")
 	}
 	var clash []string
+	for _, ep := range exports {
+		for _, ip := range imports {
+			if ep.Overlaps(ip.Prefix) {
+				clash = append(clash, fmt.Sprintf("%v of the import list overlaps %v of the export list", ip.Prefix, ep.Prefix))
+			}
+		}
+	}
 	for _, g := range own {
 		for _, gp := range g.Prefixes {
 			for _, ip := range imports {
@@ -228,7 +239,7 @@ func buildPeering(network, peer [32]byte, imports []vrec.Prefix, borders [][33]b
 		sort.Strings(clash)
 		return nil, fmt.Errorf("%w: %s", errClash, strings.Join(clash, "; "))
 	}
-	p := &vrec.Peering{Network: network, Peer: peer, Import: imports, Borders: borders, Expiry: exp, Sequence: seq}
+	p := &vrec.Peering{Network: network, Peer: peer, Import: imports, Export: exports, Borders: borders, Expiry: exp, Sequence: seq}
 	if _, err := p.Encode(); err != nil {
 		return nil, err
 	}
@@ -313,4 +324,24 @@ func importClash(prefixes []vrec.Prefix, peerings []*vrec.Peering) error {
 	}
 	sort.Strings(clash)
 	return fmt.Errorf("grant refused: the prefixes clash: %s", strings.Join(clash, "; "))
+}
+
+// ungranted lists the prefixes of an export list that lie inside no prefix
+// this network has granted: the owner opens to a peer what no member of
+// its own may publish. own are this network's grants in force.
+func ungranted(exports []vrec.Prefix, own []*vrec.Grant) []string {
+	var out []string
+	for _, ep := range exports {
+		inside := false
+		for _, g := range own {
+			for _, gp := range g.Prefixes {
+				inside = inside || (gp.Addr().BitLen() == ep.Addr().BitLen() && gp.Bits() <= ep.Bits() && gp.Contains(ep.Addr()))
+			}
+		}
+		if !inside {
+			out = append(out, ep.String())
+		}
+	}
+	sort.Strings(out)
+	return out
 }

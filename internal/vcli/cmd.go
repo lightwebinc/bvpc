@@ -44,11 +44,12 @@ const usage = `bvpc: the records of a virtual network
   bvpc sheet mint        -home DIR -asset URL -settle SPEC [-stamps N] [-sat N]
   bvpc sheet add         -home DIR -in FILE -headers SOURCE
   bvpc network create    -home DIR NETWORK -group-hall H -group-origin HEX -group-id HEX
-  bvpc grant             -home DIR NETWORK -member KEY -prefix PREFIX[,MAX] [-role member|border] [-as N]
+  bvpc grant             -home DIR NETWORK -member KEY -prefix PREFIX[,MAX] [-role member|border] [-as N] [-site NAME]
   bvpc grant withdraw    -home DIR NETWORK -member KEY
   bvpc route publish     -home DIR NETWORK -prefix PREFIX -locator ADDRESS:PORT[,PRIORITY,WEIGHT]
+                         [-peer NETWORK -peer-topic-proof FILE [-peer-host URL]]
   bvpc route withdraw    -home DIR NETWORK
-  bvpc peer              -home DIR NETWORK -peer NETWORK -import PREFIX[,MAX] -border KEY
+  bvpc peer              -home DIR NETWORK -peer NETWORK -import PREFIX[,MAX] [-export PREFIX[,MAX]] -border KEY
   bvpc peer withdraw     -home DIR NETWORK -peer NETWORK
   bvpc submit            -topic NAME -in FILE -host URL [-host URL]
   bvpc show              NETWORK
@@ -243,6 +244,32 @@ func (c *cmd) open(ctx context.Context, needHosts bool) (*net, error) {
 func (n *net) view(ctx context.Context, hosts []string) (*vlook.View, error) {
 	cl := &vlook.Client{Headers: n.headers, MinValue: 1, Now: func() time.Time { return n.now }}
 	return cl.Collect(ctx, vlook.Request{Network: n.id, OwnerProof: n.proof, Hosts: hosts})
+}
+
+// peerRecord asks hosts for the peering record a peer network's owner
+// signed about this network, checked against the peer's own ownership
+// proof, and returns it when it is in force. Nil is a record no host holds,
+// or one that expired or was withdrawn. What each host gave is said on
+// stderr.
+func (n *net) peerRecord(ctx context.Context, peer [32]byte, proof []byte, hosts []string, stderr io.Writer) (*vrec.Peering, error) {
+	cl := &vlook.Client{Headers: n.headers, MinValue: 1, Now: func() time.Time { return n.now }}
+	k, reps, err := cl.PeerRecord(ctx, vlook.PeerRequest{Network: peer, OwnerProof: proof, About: n.id, Hosts: hosts})
+	for _, rep := range reps {
+		if rep.Err != nil {
+			say(stderr, "bvpc: note: %s did not answer for the peer's peering record: %v\n", rep.Base, rep.Err)
+		}
+		for _, r := range refusals(rep.Refused) {
+			say(stderr, "bvpc: note: %s: the peer's peering record: %s\n", rep.Base, r)
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the peer's peering record: %w", err)
+	}
+	if k == nil || k.Withdrawn || !vrec.Live(k.Record, n.now) {
+		return nil, nil //nolint:nilnil // no record in force
+	}
+	p, _ := k.Record.(*vrec.Peering)
+	return p, nil
 }
 
 // maybeView is the hosts' view, or nil when no host is named.
@@ -756,7 +783,7 @@ func networkCreate(ctx context.Context, c *cmd, args []string) error {
 	origin := c.fs.String("group-origin", "", "the group's organization origin: a txid and an output index, 72 hex characters (required)")
 	gid := c.fs.String("group-id", "", "the group's identifier, 32 hex characters (required)")
 	size := c.fs.Uint("size-limit", vrec.MinSizeLimit, "the inner size limit, 1280 to 9000")
-	period := c.fs.Duration("period", time.Hour, "how often keys are offered and sending keys step")
+	period := c.fs.Duration("period", time.Hour, "how often keys are offered and sending keys step, a second to 24 hours")
 	clearTopic := c.fs.Bool("clear-topic", false, "allow topic traffic that is not sealed")
 	derivation := c.fs.Uint("derivation", 0, "the version of the derived prefix, 0 for none")
 	if err := c.parse(args); err != nil {
@@ -771,7 +798,7 @@ func networkCreate(ctx context.Context, c *cmd, args []string) error {
 	case *size < vrec.MinSizeLimit || *size > vrec.MaxSizeLimit:
 		return usagef("-size-limit is %d to %d", vrec.MinSizeLimit, vrec.MaxSizeLimit)
 	case *period < time.Second || *period/time.Second > vrec.MaxPeriod:
-		return usagef("-period is a second or more")
+		return usagef("-period is a second to 24 hours")
 	case *derivation > 255:
 		return usagef("-derivation is 0 to 255")
 	}
@@ -806,10 +833,14 @@ func grantCmd(ctx context.Context, c *cmd, args []string) error {
 	c.fs.Var(&prefixes, "prefix", "a prefix the member may use, as PREFIX or PREFIX,MAX with the longest prefix a route may name; give it once for each")
 	role := c.fs.String("role", "member", "member, or border for a gateway that also carries between two peered networks")
 	as := c.fs.Uint64("as", 0, "the member's private AS number, for origin validation at stock routers (0 = none)")
+	site := c.fs.String("site", "", "the site the member's gateway belongs to, 1 to 32 bytes: the one site its routes may name (none = its routes name no site)")
 	if err := c.parse(args); err != nil {
 		return err
 	}
-	a := grantArgs{Role: *role, AS: *as}
+	if len(*site) > vrec.MaxSite {
+		return usagef("-site is at most %d bytes", vrec.MaxSite)
+	}
+	a := grantArgs{Role: *role, AS: *as, Site: *site}
 	var err error
 	if a.Member, err = parseKey(*member, "-member"); err != nil {
 		return usagef("%v", err)
@@ -884,11 +915,25 @@ func routePublish(ctx context.Context, c *cmd, args []string) error {
 	c.fs.Var(&prefixes, "prefix", "a prefix this gateway reaches; give it once for each")
 	c.fs.Var(&locators, "locator", "an outer address the gateway is reached at, as ADDRESS:PORT or ADDRESS:PORT,PRIORITY,WEIGHT; give it once for each")
 	c.fs.Var(&tags, "tag", "a tag; give it once for each")
-	site := c.fs.String("site", "", "the site this gateway serves; gateways of one site share it")
+	site := c.fs.String("site", "", "the site this gateway serves, which is the site its grant names (default: the site of the grant the hosts hold)")
 	pref := c.fs.Uint("preference", vrec.DefaultPreference, "orders gateways for one prefix, highest first")
 	originAS := c.fs.Uint64("origin-as", 0, "the AS the prefixes originate in (0 = none)")
 	peer := c.fs.String("peer", "", "publish a peer network's imported prefixes, as a border gateway: the peer's TopicID or data topic")
+	peerProof := c.fs.String("peer-topic-proof", "", "with -peer and -host: the peer's data topic's ownership proof, a file. The peer's peering record is asked of the hosts and checked against it")
+	var peerHosts multi
+	c.fs.Var(&peerHosts, "peer-host", "with -peer: an overlay host that carries the peer network; give it once for each (default: the hosts of -host)")
 	if err := c.parse(args); err != nil {
+		return err
+	}
+	switch {
+	case *peer == "" && (*peerProof != "" || len(peerHosts) > 0):
+		return usagef("-peer-topic-proof and -peer-host go with -peer")
+	case *peer != "" && len(c.hosts) > 0 && *peerProof == "":
+		return usagef("-peer-topic-proof is required with -peer and -host: the peer's peering record is asked of the hosts and checked against it")
+	case len(peerHosts) > 0 && len(c.hosts) == 0:
+		return usagef("-peer-host goes with -host")
+	}
+	if err := distinctHosts(peerHosts); err != nil {
 		return err
 	}
 	a := routeArgs{Site: *site, Preference: uint32(*pref), Tags: tags, OriginAS: *originAS} //nolint:gosec // refused by the encoder when too large
@@ -917,6 +962,31 @@ func routePublish(ctx context.Context, c *cmd, args []string) error {
 	if err != nil {
 		return usagef("%v", err)
 	}
+	// The grant carries the site: a route with no -site takes its grant's.
+	if view != nil && a.Site == "" {
+		for _, g := range view.Grants() {
+			if g.Member == h.id {
+				a.Site = string(g.Site)
+			}
+		}
+	}
+	// A route by peering needs the peer's own record about this network
+	// as well as this network's: it is asked of the hosts and checked
+	// under the peer's owner.
+	var theirs *vrec.Peering
+	if view != nil && peerNet != nil {
+		proof, err := readBinary(*peerProof)
+		if err != nil {
+			return err
+		}
+		hosts := []string(peerHosts)
+		if len(hosts) == 0 {
+			hosts = n.hosts
+		}
+		if theirs, err = n.peerRecord(ctx, *peerNet, proof, hosts, c.stderr); err != nil {
+			return err
+		}
+	}
 	return c.issue(ctx, n, h, view, name, func(seq uint64) (vrec.Record, error) {
 		r, err := buildRoute(n.id, h.id, a, seq, exp)
 		if err != nil || view == nil {
@@ -927,6 +997,9 @@ func routePublish(ctx context.Context, c *cmd, args []string) error {
 		st := &vrec.State{Network: n.id, Owner: view.Owner, Now: n.now, Grants: map[vrec.Name]*vrec.Grant{}, Peerings: peeringsOf(view)}
 		for _, g := range view.Grants() {
 			st.Grants[vrec.Name{Network: n.id, Kind: vrec.KindGrant, Subject: g.Member}] = g
+		}
+		if theirs != nil {
+			st.Peerings[vrec.Name{Network: theirs.Network, Kind: vrec.KindPeering, Peer: n.id}] = theirs
 		}
 		if aerr := vrec.Authorized(r, st); aerr != nil {
 			switch {
@@ -965,8 +1038,9 @@ func peerCmd(ctx context.Context, c *cmd, args []string) error {
 	c.network()
 	c.signing(ownerLife)
 	peer := c.fs.String("peer", "", "the other network: its TopicID or data topic (required)")
-	var imports, borders multi
+	var imports, exports, borders multi
 	c.fs.Var(&imports, "import", "a prefix of the peer this network accepts, as PREFIX or PREFIX,MAX; give it once for each")
+	c.fs.Var(&exports, "export", "a prefix of this network the peer may reach, as PREFIX or PREFIX,MAX; give it once for each (none: the peer reaches nothing)")
 	c.fs.Var(&borders, "border", "the identity key of a gateway that may carry between the two; give it once for each")
 	if err := c.parse(args); err != nil {
 		return err
@@ -978,6 +1052,12 @@ func peerCmd(ctx context.Context, c *cmd, args []string) error {
 	imp, err := parsePrefixes(imports, true)
 	if err != nil {
 		return usagef("%v", err)
+	}
+	var opened []vrec.Prefix
+	if len(exports) > 0 {
+		if opened, err = parsePrefixes(exports, true); err != nil {
+			return usagef("%v", err)
+		}
 	}
 	var keys [][33]byte
 	for _, b := range borders {
@@ -1007,8 +1087,14 @@ func peerCmd(ctx context.Context, c *cmd, args []string) error {
 			say(c.stderr, "bvpc: note: %x holds no grant in force with the role border; its routes for the peer wait until it does\n", k)
 		}
 	}
+	if len(opened) == 0 {
+		say(c.stderr, "bvpc: note: no -export: the record opens nothing, and the peer reaches no prefix of this network\n")
+	}
+	for _, p := range ungranted(opened, own) {
+		say(c.stderr, "bvpc: note: the exported prefix %s lies inside no grant in force; nothing answers there until a member is granted it\n", p)
+	}
 	return c.issue(ctx, n, h, view, vrec.Name{Network: n.id, Kind: vrec.KindPeering, Peer: id}, func(seq uint64) (vrec.Record, error) {
-		return buildPeering(n.id, id, imp, keys, own, seq, exp)
+		return buildPeering(n.id, id, imp, opened, keys, own, seq, exp)
 	})
 }
 

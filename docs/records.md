@@ -12,10 +12,10 @@ first published under it.
 
 | Record | Envelope kind | Magic | Signed by | Says |
 |---|---|---|---|---|
-| Member grant | 2 | `gwg` `0x01` | the network's owner | a member key may use given prefixes |
+| Member grant | 2 | `gwg` `0x01` | the network's owner | a member key may use given prefixes, and which site its gateway belongs to |
 | Route record | 3 | `gwo` `0x01` | the gateway it names | where that gateway's prefixes live |
 | Network record | 4 | `gwn` `0x01` | the network's owner | what every gateway of the network agrees on |
-| Peering record | 5 | `gwp` `0x01` | the network's owner | which prefixes the network accepts from another, and through which gateways |
+| Peering record | 5 | `gwp` `0x01` | the network's owner | which prefixes the network accepts from another, which of its own it opens to it, and through which gateways |
 
 The envelope, the grant and the route record are the ones of bgateway's
 static file. A grant or a route record written by this package has the
@@ -68,9 +68,27 @@ so anyone computes it from the signer's identity key.
 | 7 | AS number | optional, 32 bits |
 | 8 | expiry | Unix seconds, 1 or more |
 | 9 | sequence | 1 or more |
+| 10 | site | optional, 1 to 32 bytes: the site the member's gateway belongs to |
 
 A grant gives prefix authority when its role is 1 or 2 and its evidence
 kind is 1.
+
+The grant carries the site. A route record names its site in its own key
+6, and that value is used only when it is the site of the gateway's
+grant:
+
+| The grant | The route record | Result |
+|---|---|---|
+| names a site | names the same site | passes |
+| names a site | names another site, or none | refused (`ErrSite`) |
+| names no site | names no site | passes |
+| names no site | names a site | refused (`ErrSite`) |
+
+So the owner decides which gateways serve one site, and a member whose
+prefixes overlap another's cannot name itself into the other's site. A
+grant with no key 10 is a whole grant: its member's routes name no site.
+A reader that does not know key 10 keeps it and writes it back, and does
+not hold routes to it.
 
 ## Route record
 
@@ -82,7 +100,7 @@ kind is 1.
 | 3 | prefixes | list of 1 to 64 prefixes, with no maximum length |
 | 4 | locators | list of 1 to 16 |
 | 5 | origin AS | optional, 32 bits |
-| 6 | site | optional, 1 to 32 bytes: gateways with the same value serve one site |
+| 6 | site | optional, 1 to 32 bytes: gateways with the same value serve one site. It must be the site of the gateway's grant (key 10 there) |
 | 7 | preference | 32 bits, higher wins; 100 when the writer has no reason to choose |
 | 8 | tags | list of 0 to 32, each 1 to 32 bytes |
 | 9 | authority | list of 1 to 8, each a map: 1 evidence kind, 2 evidence bytes (0 to 4096) |
@@ -118,7 +136,7 @@ records give it the peer's prefixes.
 | 2 | control topic | text, 72 to 81 bytes: the provable topic's name, `tm_pt_`, 64 lowercase hex characters, `_`, and a counter in decimal with no leading zero, at most 4294967295 |
 | 3 | group | a map with no magic: 1 hall (text, 12 to 42 bytes, lowercase letters and underscores), 2 origin (36 bytes: a transaction id and an output index), 3 group id (16 bytes) |
 | 4 | inner size limit | 1280 to 9000 |
-| 5 | period | seconds, 1 to 4294967295: how often keys are offered and sending keys step |
+| 5 | period | seconds, 1 to 86400 (24 hours): how often keys are offered and sending keys step |
 | 6 | clear topic | 0 never, 1 allowed |
 | 7 | prefix derivation | 0 none, or a version, at most 255 |
 | 8 | expiry | Unix seconds, 1 or more |
@@ -140,6 +158,41 @@ data topic is checked where the topic proofs are, not here.
 | 4 | borders | list of 1 to 16 gateway keys, each 33 bytes and valid |
 | 5 | expiry | Unix seconds, 1 or more |
 | 6 | sequence | 1 or more |
+| 7 | export | optional list of 1 to 64 prefixes of this network that the peer may reach, each with a maximum length |
+
+The two lists bound a border in both directions. Take network A, which
+signs this record about its peer B:
+
+| List | Holds | Bounds |
+|---|---|---|
+| import (key 3) | B's prefixes that A accepts | who in B may send into A, and which of B's prefixes a border gateway may publish in A |
+| export (key 7) | A's own prefixes that A opens to B | where in A a sender in B may reach |
+
+A destination across a border must be inside the far network's export
+list toward this network. The export list is closed by default: a record
+with no key 7 opens nothing, and its peer reaches no prefix of the
+network. An export list that is given holds at least one prefix. A key 7
+with an empty list is refused, so a record that opens nothing has one
+encoding.
+
+## Crossing a border
+
+A border gateway holds the two records of a pair, each checked under its
+own network and owner. For one packet it asks `Crosses(from, to, source,
+destination, now)`, where `from` is the record of the network the packet
+leaves and `to` the record of the network it enters:
+
+| Order | Check | Refused as |
+|---|---|---|
+| 1 | both records are given, and each names the other's network as its peer | `ErrPeering` |
+| 2 | neither record has expired | `ErrPeering` |
+| 3 | the source is inside the import list of `to` (`Peering.AcceptsAddr`) | `ErrPeering` |
+| 4 | the destination is inside the export list of `to` (`Peering.ExportsAddr`) | `ErrExport` |
+
+For the other direction the gateway swaps the two records. An address is
+inside a list when one of the list's prefixes contains it; the maximum
+length bounds route records, not single addresses. An IPv4 address
+written as IPv6 is read as IPv4.
 
 ## Prefix and locator
 
@@ -150,7 +203,7 @@ Prefix (a map with no magic):
 | 1 | family | 1 IPv4, 2 IPv6 |
 | 2 | address | only the bytes the length needs; no bit set past the length; an IPv4-mapped address under family 2 is refused |
 | 3 | length | 0 to 32, or 0 to 128 |
-| 4 | maximum length | in a grant and in an import list: from the length up to the family's width. Refused in a route record |
+| 4 | maximum length | in a grant, an import list and an export list: from the length up to the family's width. Refused in a route record |
 
 Locator (a map with no magic):
 
@@ -223,6 +276,8 @@ has expired (`ErrAuthority`).
 |---|---|---|
 | 1 | the grant held for this gateway has not expired, is by evidence kind 1 with role 1 or 2, and every prefix lies inside one of its prefixes, no longer than that prefix's maximum length | `ErrAuthority` |
 | 4 | the grant held for this gateway has not expired and is by evidence kind 1 with role 2; the holder has this network's peering record for the peer and the peer's record for this network, neither expired, both naming this gateway as a border; and every prefix lies inside the import list of this network's record, no longer than its maximum length | `ErrPeering` |
+| 4 | then: every prefix lies inside the export list of the peer's record, no longer than its maximum length. A peer's record with no export list fails this for every prefix | `ErrExport` |
+| 1 and 4 | last: the route's site is the site of that grant, or neither names one | `ErrSite` |
 
 The holder's grants and peering records are in `State.Grants` and
 `State.Peerings`, each a map from a name to the one record in force under
@@ -240,36 +295,58 @@ Bytes, for the vectors in `vrec/testdata` (`make sizes`):
 
 | Record | Body | Signed envelope |
 |---|---|---|
-| Member grant: two prefixes, an AS number | 130 | 251 |
+| Member grant: two prefixes, an AS number, a site | 133 | 255 |
 | Member grant to a border gateway: an IPv4 and an IPv6 prefix, no AS number, one kept key | 133 | 254 |
 | Route record: one prefix, two locators, two tags, a site, terms | 236 | 357 |
 | Route record by peering: one prefix, one locator | 180 | 302 |
 | Network record | 213 | 334 |
-| Peering record: one prefix, one border gateway | 141 | 262 |
+| Peering record: one imported prefix, one exported prefix, one border gateway | 160 | 281 |
+| Peering record with no export list: one imported prefix, one border gateway | 141 | 263 |
 
 The envelope adds 121 or 122 bytes with a 70 or 71 byte signature, and one
 more when the body is over 255 bytes.
 
 | Record | Smallest body | Largest body without kept keys |
 |---|---|---|
-| Member grant | 99 | 5,921 |
+| Member grant | 99 | 5,956 |
 | Route record | 121 | 37,410 |
 | Network record | 206 | 265 |
-| Peering record | 129 | 2,372 |
+| Peering record | 129 | 4,085 |
 
 ## Vectors
 
 `tools/vectors/gen.py` writes one of each record, and each in its signed
 envelope, to `vrec/testdata`. Between them the vectors hold a grant with
-and without an AS number, IPv6 and IPv4 prefixes, a route record by a
-grant and one by peering, and a kept key of 24, the first whose head takes
-two bytes (no defined key is above 12). It shares no code with the package or with
+and without an AS number, with and without a site, IPv6 and IPv4
+prefixes, a route record by a grant and one by peering, the two peering
+records of a pair, a peering record with no export list, and a kept key of
+24, the first whose head takes two bytes (no defined key is above 12).
+
+It also writes records a reader refuses, as `refuse-*`:
+
+| Vector | Refused | As |
+|---|---|---|
+| `refuse-network-period` | a period of 86,401 seconds | bcommon `record` `ErrRange`, by the decoder |
+| `refuse-peering-export-empty` | an export list that is given and empty | bcommon `record` `ErrList`, by the decoder |
+| `refuse-route-site` | a route in site `b` under the grant in `grant`, which names site `a` | `ErrSite`, by `Authorized` |
+| `refuse-route-site-none` | a route that names a site under the grant in `grant-border`, which names none | `ErrSite`, by `Authorized` |
+| `refuse-route-export` | a route by peering for a /64, inside this network's import list and longer than the /56 the peer's record in `peering-far` exports | `ErrExport`, by `Authorized` |
+| `refuse-route-closed` | a route by peering against the peer's record in `peering-closed`, which exports nothing | `ErrExport`, by `Authorized` |
+
+The last four are well formed and signed: `Check` takes them, and
+`Authorized` refuses them against the grants and peering records of the
+other vectors.
+
+The generator shares no code with the package or with
 the libraries the package builds on: the CBOR, the curve, the
 deterministic signature (RFC 6979) and the key derivation (BRC-42) are
 written by hand with the Python 3 standard library. The package's tests
 hold its encoder and its signer to those files byte for byte, and read
 bgateway's static file vector to show that each of its grants and route
-records has the same bytes as a single record.
+records has the same bytes as a single record. That static file was
+written before a grant carried a site: its grants name none and its routes
+name one, so under the rule above each of its routes is refused by
+`ErrSite` and by nothing else, and the test holds it to exactly that.
 
 ```sh
 make vectors-check
@@ -288,4 +365,5 @@ from a documentation or local range.
 | `Parse`, `Envelope.Verify`, `Envelope.Record` | read an envelope's form, check its signature, read its body |
 | `NameOf`, `Hash`, `Held`, `Supersedes`, `Expired`, `Live` | naming and replacement |
 | `Check`, `Authorized`, `State`, `Checked` | the checks; `State.Grants` and `State.Peerings` are maps keyed by `NameOf` |
-| `Grant.Covers`, `Peering.Accepts`, `Peering.Names` | prefix and border tests |
+| `Grant.Covers`, `Peering.Accepts`, `Peering.Exports`, `Peering.Names` | prefix and border tests on route prefixes |
+| `Peering.AcceptsAddr`, `Peering.ExportsAddr`, `Crosses` | the tests a border gateway makes of one packet's source and destination |

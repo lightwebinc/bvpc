@@ -6,7 +6,7 @@
 // The manager admits a carrier whose payload is a signed record envelope,
 // by vrec.CheckCarrier, the same check a gateway makes. The index keeps one
 // record a name and is rebuilt from a journal at start. The lookup service
-// answers the four questions of package vlook with carriers and their
+// answers the five questions of package vlook with carriers and their
 // sheets, so an asker checks each for itself.
 //
 // Configuration is read from the environment when the host calls the

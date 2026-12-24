@@ -608,6 +608,170 @@ func TestTwoNetworks(t *testing.T) {
 	}
 }
 
+// TestPeeringQuestion: the one peering record a network's owner signed
+// about one other network, and nothing else; its withdrawal too, so that
+// an asker that holds the record learns it is gone.
+func TestPeeringQuestion(t *testing.T) {
+	r := newRig(t)
+	peer, third := [32]byte{7}, [32]byte{8}
+	r.must(r.owner.Carry(t, vtest.NetworkRecord(r.net, 1, vtest.Later)))
+	r.must(r.owner.Carry(t, r.grant(1, vtest.Later)))
+	r.must(r.owner.Carry(t, vtest.Peering(r.net.ID, peer, "2001:db8:b::/48", "2001:db8:a::/48", r.gw.ID, 1, vtest.Later)))
+	r.must(r.owner.Carry(t, vtest.Peering(r.net.ID, third, "2001:db8:c::/48", "", r.gw.ID, 1, vtest.Later)))
+	q := r.question(vlook.QPeering)
+	q.Peer = hex.EncodeToString(peer[:])
+	got := r.ask(q)
+	if len(got) != 1 || got[0].ctx.Withdrawn || got[0].ctx.More {
+		t.Fatalf("the peering question answers %+v, want one record", got)
+	}
+	if p := got[0].rec.(*vrec.Peering); p.Peer != peer || len(p.Export) != 1 || p.Export[0].String() != "2001:db8:a::/48" {
+		t.Fatalf("the peering question answers %+v", p)
+	}
+	q3 := q
+	q3.Peer = hex.EncodeToString(third[:])
+	if got := r.ask(q3); len(got) != 1 || got[0].rec.(*vrec.Peering).Peer != third || len(got[0].rec.(*vrec.Peering).Export) != 0 {
+		t.Fatalf("the question for the third network answers %+v", got)
+	}
+	none := q
+	none.Peer = hex.EncodeToString(make([]byte, 32))
+	if got := r.ask(none); len(got) != 0 {
+		t.Fatalf("a network with no peering record is answered %d records", len(got))
+	}
+	net := hex.EncodeToString(r.net.ID[:])
+	for _, bad := range []string{
+		`{"q":"peering","network":"` + net + `"}`,
+		`{"q":"peering","network":"` + net + `","peer":"` + net + `"}`,
+		`{"q":"peering","network":"` + net + `","peer":"` + strings.Repeat("AB", 32) + `"}`,
+		`{"q":"peering","network":"` + net + `","peer":"` + q.Peer + `","after":1}`,
+		`{"q":"peering","network":"` + net + `","peer":"` + q.Peer + `","gateway":"` + hex.EncodeToString(r.gw.ID[:]) + `"}`,
+		`{"q":"records","network":"` + net + `","peer":"` + q.Peer + `"}`,
+	} {
+		if _, err := r.m.LS.Lookup(context.Background(), &lookup.LookupQuestion{Service: vrec.LookupService, Query: []byte(bad)}); !errors.Is(err, vlook.ErrQuestion) {
+			t.Errorf("%s: %v, want a refused question", bad, err)
+		}
+	}
+	// Withdrawn: the question answers the withdrawal, and the records in
+	// force do not hold it.
+	r.must(r.owner.Carry(t, vtest.Peering(r.net.ID, peer, "2001:db8:b::/48", "2001:db8:a::/48", r.gw.ID, 2, vtest.Past)))
+	if got := r.ask(q); len(got) != 1 || !got[0].ctx.Withdrawn || vrec.SequenceOf(got[0].rec) != 2 {
+		t.Fatalf("after the withdrawal the peering question answers %+v", got)
+	}
+	for _, a := range r.ask(r.question(vlook.QRecords)) {
+		if p, ok := a.rec.(*vrec.Peering); ok && p.Peer == peer {
+			t.Fatal("a withdrawn peering record is answered as in force")
+		}
+	}
+	// Expired and not withdrawn: answered no more.
+	r.now = time.Unix(vtest.Later+1, 0)
+	if got := r.ask(q3); len(got) != 0 {
+		t.Fatalf("an expired peering record is answered: %+v", got)
+	}
+}
+
+// TestRouteByPeering: a border gateway's route for a peer's prefix is in
+// force only inside this network's import list and the peer's export list,
+// and waits while the host does not hold the peer's record.
+func TestRouteByPeering(t *testing.T) {
+	r := newRig(t)
+	farOwner := vtest.NewParty(t, 0x12, 110)
+	far := vtest.NewNet(t, farOwner, 1, 111)
+	for h, root := range vtest.Tracker(farOwner, far).Roots {
+		r.tracker.Roots[h] = root
+	}
+	n2, err := NewNetwork(far.Topic, far.Proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.cfg.Networks = append(r.cfg.Networks, n2)
+	r.mount(r.tracker)
+	theirs := func(proof []byte) {
+		t.Helper()
+		tm2 := r.m.Module.Topics[n2.Carry].(*TopicManager)
+		if _, err := tm2.Admit(context.Background(), proof); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.m.LS.take(context.Background(), r.m.LS.nets[far.ID], proof); err != nil {
+			t.Fatal(err)
+		}
+		tx, _ := transaction.NewTransactionFromBEEF(proof)
+		op := transaction.Outpoint{Txid: *tx.TxID()}
+		r.st.outs[op] = &bmodule.Output{Outpoint: op, Topic: n2.Carry, Beef: proof}
+	}
+	border := r.grant(1, vtest.Later)
+	border.Role = vrec.RoleBorder
+	r.must(r.owner.Carry(t, border))
+	r.must(r.owner.Carry(t, vtest.Peering(r.net.ID, far.ID, "2001:db8:b::/48", "2001:db8:a::/48", r.gw.ID, 1, vtest.Later)))
+	route := func(prefix string, seq uint64) []byte {
+		rt := r.route(prefix, seq, vtest.Later)
+		rt.Authority = []vrec.Authority{{Kind: vrec.EvidencePeering, Evidence: far.ID[:]}}
+		return r.gw.Carry(t, rt)
+	}
+	waiting := func() bool {
+		t.Helper()
+		for _, a := range r.ask(r.question(vlook.QRecords)) {
+			if _, ok := a.rec.(*vrec.Route); ok {
+				return a.ctx.Waiting
+			}
+		}
+		t.Fatal("no route is answered")
+		return false
+	}
+	// The peer's record is not on this host: the route is kept and waits.
+	r.must(route("2001:db8:b:1::/64", 1))
+	if !waiting() {
+		t.Fatal("a route by peering is in force with no record of the peer")
+	}
+	// The peer opens nothing: closed by default.
+	theirs(farOwner.Carry(t, vtest.Peering(far.ID, r.net.ID, "2001:db8:a::/48", "", r.gw.ID, 1, vtest.Later)))
+	if !waiting() {
+		t.Fatal("a route by peering is in force though the peer exports nothing")
+	}
+	r.refused("the peer exports nothing", route("2001:db8:b:1::/64", 2), vrec.ReasonExport, false)
+	// The peer opens another prefix.
+	theirs(farOwner.Carry(t, vtest.Peering(far.ID, r.net.ID, "2001:db8:a::/48", "2001:db8:b:8000::/49", r.gw.ID, 2, vtest.Later)))
+	r.refused("a destination outside the export list", route("2001:db8:b:1::/64", 2), vrec.ReasonExport, false)
+	// The peer opens the prefix: the route held is in force, and so is a new one.
+	theirs(farOwner.Carry(t, vtest.Peering(far.ID, r.net.ID, "2001:db8:a::/48", "2001:db8:b::/48", r.gw.ID, 3, vtest.Later)))
+	if waiting() {
+		t.Fatal("a route inside the import list and the export list waits")
+	}
+	r.must(route("2001:db8:b:2::/64", 2))
+	r.refused("outside the import list", route("2001:db8:c:1::/64", 3), vrec.ReasonPeering, false)
+	// The grant carries the site, for a route by peering too.
+	sited := r.route("2001:db8:b:2::/64", 3, vtest.Later)
+	sited.Authority, sited.Site = []vrec.Authority{{Kind: vrec.EvidencePeering, Evidence: far.ID[:]}}, []byte("a")
+	r.refused("a site the border's grant does not name", r.gw.Carry(t, sited), vrec.ReasonSite, false)
+}
+
+// TestSite: the grant carries the site, and a route names that site and no
+// other.
+func TestSite(t *testing.T) {
+	r := newRig(t)
+	r.must(r.owner.Carry(t, r.grant(1, vtest.Later)))
+	route := func(site string, seq uint64) []byte {
+		rt := r.route("2001:db8:a:1::/64", seq, vtest.Later)
+		rt.Site = []byte(site)
+		return r.gw.Carry(t, rt)
+	}
+	r.refused("a site under a grant that names none", route("a", 1), vrec.ReasonSite, false)
+	r.must(route("", 1))
+	g := r.grant(2, vtest.Later)
+	g.Site = []byte("a")
+	r.must(r.owner.Carry(t, g))
+	// The route held names no site: it waits until one in the grant's site
+	// replaces it.
+	got := r.ask(r.question(vlook.QRecords))
+	if len(got) != 2 || !got[1].ctx.Waiting {
+		t.Fatalf("a route with no site under a grant with one: %+v", got)
+	}
+	r.refused("a site its grant does not name", route("b", 2), vrec.ReasonSite, false)
+	r.refused("no site under a grant that names one", route("", 2), vrec.ReasonSite, false)
+	r.must(route("a", 2))
+	if got := r.ask(r.question(vlook.QRecords)); len(got) != 2 || got[1].ctx.Waiting {
+		t.Fatalf("a route in its grant's site: %+v", got)
+	}
+}
+
 // TestIndexRules: the index itself keeps the rules of replacement, for a
 // carrier that reaches it without the manager (a restore, or two
 // admissions that cross).

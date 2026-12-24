@@ -114,14 +114,14 @@ bvpc network create -home /srv/homes/owner $NET \
 | `-control-topic` | the next topic of the data topic's sheet |
 | `-group-hall`, `-group-origin`, `-group-id` | required: the borg group |
 | `-size-limit` | 1280 |
-| `-period` | 1h |
+| `-period` | 1h. A second to 24 hours |
 | `-clear-topic` | off: topic traffic is sealed |
 | `-derivation` | 0, no derived prefix |
 
 ### A member grant
 
 ```sh
-bvpc grant -home /srv/homes/owner $NET -member <key> -prefix 2001:db8:a::/48,64 -as 64512
+bvpc grant -home /srv/homes/owner $NET -member <key> -prefix 2001:db8:a::/48,64 -as 64512 -site a
 bvpc grant withdraw -home /srv/homes/owner $NET -member <key>
 ```
 
@@ -131,6 +131,11 @@ bvpc grant withdraw -home /srv/homes/owner $NET -member <key>
 | `-prefix` | `PREFIX` or `PREFIX,MAX`: a prefix the member may use and the longest prefix a route may name inside it. Without `MAX` it is the prefix's own length. Give it once for each prefix |
 | `-role` | `member`, or `border` for a gateway that also carries between two peered networks |
 | `-as` | the member's AS number, for stock routers. Only a private one is taken (64512 to 65534, 4200000000 to 4294967294). The site chooses it, and gateways of one site need different ones |
+| `-site` | the site the member's gateway belongs to, 1 to 32 bytes. It is the one site the member's routes may name. Without it the grant names no site, and the member's routes name none |
+
+The grant carries the site, so the owner decides which gateways serve one
+site. A grant issued again without `-site` names no site from then on, and
+a route that still names one waits until it is published again.
 
 ### A route record
 
@@ -144,10 +149,12 @@ bvpc route withdraw -home /srv/homes/gateway-a $NET
 |---|---|
 | `-prefix` | a prefix the gateway reaches. Give it once for each |
 | `-locator` | `ADDRESS:PORT` or `ADDRESS:PORT,PRIORITY,WEIGHT`: an outer address the gateway is reached at. Without them the priority is 1 and the weight 1 |
-| `-site` | the site the gateway serves. Gateways of one site share it |
+| `-site` | the site the gateway serves, which is the site its grant names. Without it the command takes the site of the grant the hosts hold |
 | `-preference` | orders gateways for one prefix, highest first. 100 when not given |
 | `-tag`, `-origin-as` | tags, and the AS the prefixes originate in |
-| `-peer` | publish a peer network's imported prefixes, as a border gateway. The value is the peer's TopicID or its data topic |
+| `-peer` | publish a peer network's prefixes, as a border gateway. The value is the peer's TopicID or its data topic |
+| `-peer-topic-proof` | with `-peer` and `-host`, required: the peer's data topic's ownership proof, a file |
+| `-peer-host` | with `-peer`: an overlay host that carries the peer's network. Give it once for each. Without it the command asks the hosts of `-host` |
 
 A gateway holds one route record by its grant, and one for each peer.
 
@@ -155,24 +162,50 @@ A gateway holds one route record by its grant, and one for each peer.
 |---|---|
 | The gateway's grant, and the route lies inside it | the route is taken |
 | The gateway's grant, and the route lies outside it | the command refuses before it uses a stamp |
+| The gateway's grant, and the route names a site the grant does not | the command refuses before it uses a stamp |
 | No grant to the gateway on any host named | the command refuses. Nothing is signed and no stamp is used, with `-renew` too |
 | The gateway's grant on some hosts and not on others | a host without the grant answers "not yet" and stores nothing for the route. The command says that the grant is not on that host yet and sends the route again after 1, 2, 4 and 8 seconds. If the grant is still not there the command fails, names the host and keeps the carrier for `submit` |
 | A grant that is held and not live: withdrawn or expired | a host keeps the route as waiting, and uses it once a live grant covers it |
+
+A route for a peer needs two peering records: this network's about the
+peer, and the peer's about this network. The second travels on the
+peer's control topic, so the command asks hosts for it (the `peering`
+question) and checks the answer against `-peer-topic-proof` and its own
+headers.
+
+| The peer's record | What happens |
+|---|---|
+| In force, and the route lies inside its export list | the route is signed |
+| In force, and the route lies outside its export list, or it exports nothing | the command refuses before it uses a stamp |
+| Not on any host asked, expired or withdrawn | the route is signed and waits at the hosts until the peer's record is in force. The command says so |
+| No host answers, or the proof does not prove the peer's topic | the command fails and nothing is signed |
 
 ### A peering record
 
 ```sh
 bvpc peer -home /srv/homes/owner $NET -peer <the other network's TopicID> \
-  -import 2001:db8:b::/48,64 -border <key>
+  -import 2001:db8:b::/48,64 -export 2001:db8:a::/48,64 -border <key>
 bvpc peer withdraw -home /srv/homes/owner $NET -peer <the other network's TopicID>
 ```
+
+| Flag | Meaning |
+|---|---|
+| `-peer` | the other network: its TopicID or its data topic |
+| `-import` | `PREFIX` or `PREFIX,MAX`: a prefix of the peer this network accepts. It bounds who in the peer may send here. Give it once for each |
+| `-export` | `PREFIX` or `PREFIX,MAX`: a prefix of this network the peer may reach. Give it once for each |
+| `-border` | the identity key of a gateway that may carry between the two. Give it once for each |
+
+The export list is closed by default. With no `-export` the record opens
+nothing, the peer reaches no prefix of this network, and the command says
+so. It also names an exported prefix that lies inside no grant in force:
+nothing answers there until a member is granted it.
 
 Two networks whose prefixes clash do not peer. The command reads this
 network's records in force from the hosts and holds the rule both ways:
 
 | Command | Refuses |
 |---|---|
-| `peer` | an import list with a prefix that overlaps a granted one |
+| `peer` | an import list with a prefix that overlaps a granted one, or one of the export list |
 | `grant` | a prefix that overlaps one this network imports by a peering record |
 
 It cannot see the other network's grants: that owner's own command makes
@@ -216,7 +249,8 @@ refused with the holder's reason.
 bvpc show $NET
 ```
 
-It prints the network's id, owner and carry name; the records in force;
+It prints the network's id, owner and carry name; the records in force,
+with each grant's site and each peering record's import and export lists;
 routes waiting for their authority; withdrawn and expired names; each
 host's count of records and refusals, with a host whose answer stopped
 early marked as incomplete; conflicts, which are two different records two
@@ -253,10 +287,15 @@ exit code is 1 for any of these:
 | `wrong_signer`, `not_owner` | the signer may not sign this kind; the owner is not proven |
 | `lower_sequence`, `different_record` | a rollback; a second record under a sequence held |
 | `no_authority`, `no_peering` | a route outside its gateway's grant; a route by peering the peering records do not bear out |
+| `not_exported` | a route by peering for a prefix the peer's record does not export |
+| `wrong_site` | a route that names a site its gateway's grant does not |
 
 A refusal that time or another record may lift is marked `not yet`: a
 route with no grant to its gateway held is one. A route whose grant is held
 and no longer live is good and marked as waiting.
+
+`verify` checks one network's records. It holds no record of a peer
+network, so a route by peering is good and marked as waiting.
 
 ## export static
 
@@ -335,8 +374,9 @@ BVPC_NETWORKS=tm_pt_<sheet txid>_1=/etc/bvpc/net.proof BVPC_STATE_DIR=/var/lib/b
 
 | Test | What it shows |
 |---|---|
-| `internal/vcli` | each record as built and each refusal; the peering clash; withdrawal; the assertion file's exact members; the static table's bytes against the independent vector; `verify` refusing each bad case by its reason; `sheet mint` on a local chain. Against made-up hosts that judge nothing: an export refusing a view that is not whole, `-partial`, the clash rule both ways, `-renew`, `verify` on hosts that are behind, incomplete, in conflict or serving a forged record, no stamp used for a route no host would keep, `submit` and the resend message |
+| `internal/vcli` | each record as built and each refusal; the peering clash; the site a route takes from its grant; the export list; the period's bound; withdrawal; the assertion file's exact members; the static table's bytes against the independent vector; `verify` refusing each bad case by its reason; `sheet mint` on a local chain. Against made-up hosts that judge nothing: an export refusing a view that is not whole, `-partial`, the clash rule both ways, `-renew`, `verify` on hosts that are behind, incomplete, in conflict or serving a forged record, no stamp used for a route no host would keep, `submit` and the resend message |
 | `vlook` (`live_test.go`) | a view gives out no grant past its expiry and no route that waits |
 | `vrec` (`table_test.go`) | the table writer against the Python generator's table, and against bgateway's own static file vector, byte for byte |
+| `engine` (`TestPeering`) | two networks on two overlay hosts and the command alone: a route for a peer waits before the peer's record, is refused while the peer exports nothing or another prefix, and is signed once the peer's record, read through the lookup, opens it |
 | `engine` (`TestCommand`) | two overlay hosts and the command alone: create a network, grant two gateways, publish two routes, show, verify, export, withdraw, show again. `TestRouteBeforeGrant`: a host without the grant defers a route, and takes it once `submit` brings the grant |
 | `engine` (`TestRouters`, only with `BVPC_ROUTERS=1`) | the stock router rig of [stock-routers.md](stock-routers.md): FRR and StayRTR in network namespaces, fed from `export assertions` |

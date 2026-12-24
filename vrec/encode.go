@@ -131,6 +131,8 @@ func (g *Grant) Encode() ([]byte, error) {
 		return nil, fmt.Errorf("%w: a grant needs an expiry and a sequence", ErrField)
 	case !g.HasAS && g.AS != 0:
 		return nil, fmt.Errorf("%w: an AS number that is not marked as given", ErrField)
+	case len(g.Site) > MaxSite:
+		return nil, fmt.Errorf("%w: a site of %d bytes", ErrField, len(g.Site))
 	}
 	m := cbor.Map{kv(0, []byte(MagicGrant)), kv(1, g.Network[:]), kv(2, g.Member[:]), kv(3, ps),
 		kv(4, uint64(g.Role)), kv(5, uint64(g.Evidence)), kv(6, bytes.Clone(nonNil(g.EvidenceData))),
@@ -138,7 +140,10 @@ func (g *Grant) Encode() ([]byte, error) {
 	if g.HasAS {
 		m = append(m, kv(7, uint64(g.AS)))
 	}
-	if m, err = withExtra(m, g.Extra, 9); err != nil {
+	if len(g.Site) > 0 {
+		m = append(m, kv(10, bytes.Clone(g.Site)))
+	}
+	if m, err = withExtra(m, g.Extra, 10); err != nil {
 		return nil, err
 	}
 	return encode(m)
@@ -266,8 +271,8 @@ func (n *Network) Encode() ([]byte, error) {
 	switch {
 	case n.SizeLimit < MinSizeLimit || n.SizeLimit > MaxSizeLimit:
 		return nil, fmt.Errorf("%w: a size limit of %d", ErrField, n.SizeLimit)
-	case n.Period == 0:
-		return nil, fmt.Errorf("%w: a network needs a period", ErrField)
+	case n.Period == 0 || n.Period > MaxPeriod:
+		return nil, fmt.Errorf("%w: a period of %d seconds, 1 to %d", ErrField, n.Period, MaxPeriod)
 	case n.Expiry == 0 || n.Sequence == 0:
 		return nil, fmt.Errorf("%w: a network record needs an expiry and a sequence", ErrField)
 	}
@@ -308,9 +313,16 @@ func (p *Peering) Encode() ([]byte, error) {
 	if p.Expiry == 0 || p.Sequence == 0 {
 		return nil, fmt.Errorf("%w: a peering record needs an expiry and a sequence", ErrField)
 	}
-	m, err := withExtra(cbor.Map{kv(0, []byte(MagicPeering)), kv(1, p.Network[:]), kv(2, p.Peer[:]), kv(3, ps), kv(4, bs),
-		kv(5, p.Expiry), kv(6, p.Sequence)}, p.Extra, 6)
-	if err != nil {
+	m := cbor.Map{kv(0, []byte(MagicPeering)), kv(1, p.Network[:]), kv(2, p.Peer[:]), kv(3, ps), kv(4, bs),
+		kv(5, p.Expiry), kv(6, p.Sequence)}
+	if len(p.Export) > 0 {
+		es, err := prefixList(p.Export, true)
+		if err != nil {
+			return nil, err
+		}
+		m = append(m, kv(7, es))
+	}
+	if m, err = withExtra(m, p.Extra, 7); err != nil {
 		return nil, err
 	}
 	return encode(m)
