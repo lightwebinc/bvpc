@@ -34,6 +34,7 @@ make test-race
 make fuzz          # each fuzz target for 30 seconds
 make vectors-check # the vectors are the ones the Python generator writes
 make sizes         # record sizes
+make routers       # the stock router rig (needs FRR and StayRTR; not in CI)
 ```
 
 Go 1.27.2 or later. Every Go command runs with `GOWORK=off`; the Makefile
@@ -48,6 +49,9 @@ sets it.
 
 - [docs/command.md](docs/command.md): the command, its homes and stamps,
   every subcommand, the exports and the private overlay host.
+- [docs/stock-routers.md](docs/stock-routers.md): a validator cache and a
+  stock BGP router fed from the assertion export, the policy, and what the
+  rig measured.
 
 ## License
 
