@@ -263,6 +263,16 @@ def peering():
     })
 
 
+def table():
+    """A static file's table (envelope kind 1): the two grants and the
+    route record by a grant, as they are as single records."""
+    return mp({
+        0: bs(b"gwt\x01"), 1: bs(NET_X), 2: u(7), 3: u(1800000000), 4: u(EXPIRY),
+        5: aset([grant(), grant_border()]),
+        6: aset([route()]),
+    })
+
+
 # name, envelope kind, signer, body
 VECTORS = [
     ("grant", 2, OWNER, grant()),
@@ -271,6 +281,7 @@ VECTORS = [
     ("route-peering", 3, GW_B, route_peering()),
     ("network", 4, OWNER, network()),
     ("peering", 5, OWNER, peering()),
+    ("table", 1, OWNER, table()),
 ]
 
 
