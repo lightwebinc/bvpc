@@ -2,7 +2,7 @@
 
 An overlay host that mounts this module carries a network's control topic
 and answers for its records. This page covers the carrier a record travels
-in, the one check every holder makes, what the host keeps, the five lookup
+in, the one check every holder makes, what the host keeps, the six lookup
 questions, the client, the settings, and the metrics.
 
 Nothing here is frozen. Every identifier may change until a record is
@@ -49,7 +49,7 @@ runs in this order and stops at the first failure.
 | 3 | the envelope's signer is the identity the record output and the stamp derive from | `signer_mismatch` |
 | 4 | the signature is the signer's | `bad_signature` |
 | 5 | the record parses and names this network | `invalid_field`, `other_network` |
-| 6 | the signer may sign this kind | `wrong_signer` |
+| 6 | the signer may sign this kind; a transit record's signer is the station it names | `wrong_signer` |
 | 7 | the owner is the identity the data topic's ownership proof names (`vrec.ProveOwner`, bcommon `postage` `ProveTopic`) | `not_owner` |
 | 8 | the sequence is not below the one held, and the record is the same if the sequence is | `lower_sequence`, `different_record` |
 | 9 | a route by a grant lies inside its gateway's live grant | `no_authority` |
@@ -124,9 +124,17 @@ the life of the process. A proof that fails is logged, and proven again
 when the next record arrives. Admissions to one network run one at a time;
 networks do not wait for each other.
 
+## Transit topics
+
+A transit operator's topic is carried as a network is: an entry of
+`BVPC_NETWORKS` with the topic's ownership proof. Its owner is the transit
+station, which signs its transit record there. The host keeps it under
+the topic and the station, as the network's owner's records are kept, and
+answers it to the `transit` question.
+
 ## The lookup
 
-`ls_bvpc` answers five questions. A question is a JSON object.
+`ls_bvpc` answers six questions. A question is a JSON object.
 
 | `q` | Answer | Members |
 |---|---|---|
@@ -135,9 +143,11 @@ networks do not wait for each other.
 | `gateway` | the grant and the route records in force for one gateway key | `network`, `gateway`, `after`, `host`, `cursor`, `limit` |
 | `changes` | the records marked after a mark, withdrawals included | `network`, `after`, `host`, `cursor`, `limit` |
 | `peering` | the one peering record the network's owner signed about the network `peer`, or its withdrawal | `network`, `peer`, `limit` |
+| `transit` | the one transit record of the station `station` under the transit topic `network`, or its withdrawal | `network`, `station`, `limit` |
 
 `network` and `peer` are TopicIDs as 64 lowercase hex characters and
-`gateway` a key as 66. In `peering`, `network` is the network whose owner
+`gateway` and `station` keys as 66. A sender asks `transit` for the
+station a via locator names. In `peering`, `network` is the network whose owner
 signed the record and `peer` the network the record is about, and the two
 differ. A gateway asks it of the hosts that carry its peer's network: a
 route by peering needs the peer's record, which travels on the peer's
@@ -152,13 +162,13 @@ Atomic BEEF, and a context:
 | `mark` | the host's count of changes when it took this record |
 | `host` | the identifier of the state the mark was counted in |
 | `waiting` | a route record whose grant or peering record the host holds and is not live. A hint: the asker decides for itself |
-| `withdrawn` | a record that withdrew its name (`changes` and `peering` only) |
+| `withdrawn` | a record that withdrew its name (`changes`, `peering` and `transit` only) |
 | `more` | on the last output: the answer was cut at a bound |
 | `next` | on the last output: the cursor to ask again with |
 | `top` | on the last output: the host's mark when the read began |
 
 Outputs come in four classes, each in mark order: the network record,
-grants and peering records; then routes in force; then waiting routes;
+grants, peering records and transit records; then routes in force; then waiting routes;
 then withdrawals. So an asker holds a route's authority before the route.
 A question reads only its own network's lists, and `limit` applies before
 anything is sorted.
@@ -190,6 +200,7 @@ so a host can price a class later on the same interface.
 | `All` | one host, one question, every page in one list |
 | `Collect` | every host named, all the records of one network, checked |
 | `PeerRecord` | every host named, the one peering record a peer network's owner signed about the caller's network, checked |
+| `TransitRecord` | every host named, the one transit record of a station under a transit topic, checked under the topic's owner |
 
 The client reads no answer past `vlook.MaxBody` (about 17.5 MiB, the
 widest form of a 4 MiB answer) and refuses an answer with more records
@@ -233,6 +244,12 @@ a client accepts each. A stamp bounds what one host stores, and every
 host enforces that; it does not bound what a client is given across
 hosts. The page and byte bounds do.
 
+`TransitRecord` does what `PeerRecord` does for the `transit` question:
+it proves the transit topic's owner from its ownership proof, asks each
+host, checks what it is given, keeps the highest sequence and hands the
+record back in force, expired or withdrawn. `View.Transits` gives the
+transit records in force of a topic read with `Collect`.
+
 ## Settings
 
 | Setting | Meaning |
@@ -252,7 +269,7 @@ that no configured network is carried under stops the start.
 | Metric | Labels | Counts |
 |---|---|---|
 | `bvpc_refused_total` | `reason` | carriers refused, one series a reason, each preset at zero |
-| `bvpc_admitted_total` | `kind`, `decision` | carriers that passed: `take`, `same`, `withdraw`; `kind="held"` is a carrier the host already holds |
+| `bvpc_admitted_total` | `kind`, `decision` | carriers that passed: `take`, `same`, `withdraw`; `kind` is `grant`, `route`, `network`, `peering` or `transit`, and `kind="held"` is a carrier the host already holds |
 | `bvpc_dropped_total` | `why` | carriers that left storage: `replaced`, `refused`, `evicted`, `expired` |
 | `bvpc_journal_lines_total` | | journal lines written |
 | `bvpc_networks`, `bvpc_names`, `bvpc_stored`, `bvpc_records` | | networks carried, names kept (floors included), records stored, records in force |

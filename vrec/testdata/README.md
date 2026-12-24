@@ -8,6 +8,10 @@
 | `peering-closed.body.hex`, `peering-closed.hex` | the peer's record under the next sequence with no export list: it opens nothing | `tools/vectors/gen.py` |
 | `refuse-network-period`, `refuse-peering-export-empty` (`.body.hex`, `.hex`) | records a decoder refuses: a period of 86,401 seconds, an export list that is given and empty | `tools/vectors/gen.py` |
 | `refuse-route-site`, `refuse-route-site-none`, `refuse-route-export`, `refuse-route-closed` (`.body.hex`, `.hex`) | route records that are well formed and signed, and that the authority check refuses against the other vectors: a site the grant does not name, a site under a grant that names none, a prefix past the peer's export list, a peer that exports nothing | `tools/vectors/gen.py` |
+| `route-via.body.hex`, `route-via.hex` | the gateway's route record reached directly and through the transit station (a via locator) | `tools/vectors/gen.py` |
+| `transit.body.hex`, `transit.hex`, `transit-plain.body.hex`, `transit-plain.hex` | the transit station's record (kind 6) with an AS number and both relations, and under the next sequence with neither and a kept key | `tools/vectors/gen.py` |
+| `refuse-route-via-self`, `refuse-transit-via`, `refuse-transit-as-alone`, `refuse-transit-evidence-grant`, `refuse-transit-no-relation` (`.body.hex`, `.hex`) | records a decoder refuses: a route through its own gateway, a transit locator with a via key, an AS number with no evidence, an AS number by evidence kind 1, an empty relation list | `tools/vectors/gen.py` |
+| `refuse-transit-signer.body.hex`, `refuse-transit-signer.hex` | the transit record signed by another key than the station it names: `Check` refuses it | `tools/vectors/gen.py` |
 | `table.body.hex`, `table.hex` | a static file's table of the two grants and the route record by a grant, and the same table in a signed envelope (kind 1) | `tools/vectors/gen.py` |
 | `static-v1.hex` | a signed static file with three grants and three route records | bgateway, `internal/grants/testdata/static-v1.hex` at commit `41bbbd3`, copied unchanged |
 
@@ -28,7 +32,7 @@ and write back unchanged; the authority check now refuses its routes for
 their site, and the tests hold it to that.
 
 Every key is made up for the tests (32 equal bytes: `0x11` the owner, `0x12`
-the peer network's owner, `0x21` and `0x22` two gateways). Sheet ids, origins and group ids are hashes of
+the peer network's owner, `0x21` and `0x22` two gateways, `0x31` the transit station). Sheet ids, origins and group ids are hashes of
 fixed strings. Addresses are from documentation and local ranges
 (`2001:db8::/32`, `fd00::/8`). Nothing here comes from a real chain.
 

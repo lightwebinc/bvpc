@@ -539,3 +539,50 @@ func TestPeerFlags(t *testing.T) {
 		t.Fatalf("-peer-host with no -host: %s", errOut)
 	}
 }
+
+// TestTransit: a station publishes its transit record under the topic it
+// owns, the hosts are shown it, and it withdraws it; a gateway publishes a
+// route with a via locator, and one through itself is refused before a
+// stamp is used.
+func TestTransit(t *testing.T) {
+	s := newServed(t, "24h")
+	run(t, 0, s.cmd(s.both(), "transit", "publish", "-home", s.owner, "-locator", "[2001:db8:fffe::1]:8750,1,1",
+		"-relation", "customer", "-relation", "peer", "-endpoint", "https://transit.example/channel", "-door", "01")...)
+	out, _ := run(t, 0, s.cmd(s.both(), "show")...)
+	if !strings.Contains(out, "transit record of") || !strings.Contains(out, "offers customer, peer") {
+		t.Fatalf("show: %s", out)
+	}
+	via := hex.EncodeToString(s.ownerID[:])
+	run(t, 0, s.cmd(s.both(), "route", "publish", "-home", s.gw, "-prefix", "2001:db8:a:1::/64", "-locator", "[2001:db8:ffff::a]:8750",
+		"-locator", "[2001:db8:fffe::1]:8750,2,1,"+via, "-site", "a")...)
+	if out, _ = run(t, 0, s.cmd(s.both(), "show")...); !strings.Contains(out, "via "+via) {
+		t.Fatalf("show: %s", out)
+	}
+	left := stampsLeft(t, s.gw)
+	if _, errOut := run(t, 2, s.cmd(s.both(), "route", "publish", "-home", s.gw, "-prefix", "2001:db8:a:1::/64",
+		"-locator", "[2001:db8:fffe::1]:8750,2,1,"+s.key)...); !strings.Contains(errOut, "not its own transit") {
+		t.Fatalf("a route through itself: %s", errOut)
+	}
+	if stampsLeft(t, s.gw) != left {
+		t.Fatal("a refused route used a stamp")
+	}
+	// Only the topic's owner publishes a transit record under it.
+	if _, errOut := run(t, 1, s.cmd(s.both(), "transit", "publish", "-home", s.gw, "-locator", "[2001:db8:fffe::2]:8750")...); !strings.Contains(errOut, "wrong_signer") {
+		t.Fatalf("a station that does not own the topic: %s", errOut)
+	}
+	for _, bad := range [][]string{
+		{"-locator", "[2001:db8:fffe::1]:8750,1,1," + via},
+		{"-locator", "[2001:db8:fffe::1]:8750", "-relation", "sibling"},
+		{"-locator", "[2001:db8:fffe::1]:8750", "-as", "64500"},
+		{"-locator", "[2001:db8:fffe::1]:8750", "-door", "zz"},
+		{},
+	} {
+		if _, errOut := run(t, 2, s.cmd(s.both(), append([]string{"transit", "publish", "-home", s.owner}, bad...)...)...); errOut == "" {
+			t.Errorf("%v: no usage error", bad)
+		}
+	}
+	run(t, 0, s.cmd(s.both(), "transit", "withdraw", "-home", s.owner)...)
+	if out, _ = run(t, 0, s.cmd(s.both(), "show")...); strings.Contains(out, "offers customer") {
+		t.Fatalf("a withdrawn transit record is shown in force: %s", out)
+	}
+}

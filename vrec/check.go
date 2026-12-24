@@ -88,8 +88,9 @@ type Checked struct {
 //     shows one authority, a grant or peering (bcommon record's errors,
 //     ErrCritical, ErrField); it names this network (ErrNetwork);
 //  5. the signer may sign this kind: the proven owner for a network
-//     record, a grant and a peering record, and the gateway it names for a
-//     route record (ErrNoOwner, ErrSigner);
+//     record, a grant and a peering record, the gateway it names for a
+//     route record, and for a transit record the station it names, which
+//     is the proven owner of the transit topic (ErrNoOwner, ErrSigner);
 //  6. a route record by peering names a peer this network's owner has
 //     named: the state holds this network's peering record for that peer,
 //     expired or not (ErrPeering). A gateway cannot make a name for a peer
@@ -138,6 +139,9 @@ func Check(env []byte, s *State) (*Checked, error) {
 		}
 		if e.Signer != s.Owner {
 			return nil, fmt.Errorf("%w: signed by %x, not the network's owner", ErrSigner, e.Signer[:8])
+		}
+		if t, ok := r.(*Transit); ok && e.Signer != t.Station {
+			return nil, fmt.Errorf("%w: a transit record is signed by its station", ErrSigner)
 		}
 	}
 	c := &Checked{Envelope: e, Record: r, Name: name, Held: Held{Sequence: SequenceOf(r), Hash: Hash(e.Body)}}

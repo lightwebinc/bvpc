@@ -1,7 +1,8 @@
 # The command
 
 `bvpc` creates a network, grants and withdraws members, publishes and
-withdraws routes, peers two networks, shows and verifies what overlay hosts
+withdraws routes, peers two networks, publishes a transit station's
+record, shows and verifies what overlay hosts
 hold, and exports a static file and an assertion file. `bvpc-engine` is the
 overlay host that carries the records.
 
@@ -27,6 +28,8 @@ make build      # bin/bvpc and bin/bvpc-engine
 | `route withdraw` | a gateway's operator | withdraws the gateway's route record |
 | `peer` | the owner | signs and submits a peering record |
 | `peer withdraw` | the owner | withdraws a peering record |
+| `transit publish` | a transit station's operator | signs and submits the station's transit record under its own topic |
+| `transit withdraw` | a transit station's operator | withdraws the station's transit record |
 | `submit` | anyone | sends a carrier in a file to hosts again, as it is |
 | `show` | anyone | asks hosts and prints the records in force, waiting routes and what differs between hosts |
 | `verify` | anyone | checks carriers in files, or a host's answers, against headers |
@@ -99,6 +102,8 @@ The examples use these names:
 ```sh
 NET="-topic tm_pt_<sheet txid>_1 -topic-proof net.proof -headers https://headers.example \
   -host https://overlay-a.example -host https://overlay-b.example"
+TRANSIT="-topic tm_pt_<transit sheet txid>_1 -topic-proof transit.proof -headers https://headers.example \
+  -host https://overlay-a.example -host https://overlay-b.example"
 ```
 
 ### The network record
@@ -148,7 +153,7 @@ bvpc route withdraw -home /srv/homes/gateway-a $NET
 | Flag | Meaning |
 |---|---|
 | `-prefix` | a prefix the gateway reaches. Give it once for each |
-| `-locator` | `ADDRESS:PORT` or `ADDRESS:PORT,PRIORITY,WEIGHT`: an outer address the gateway is reached at. Without them the priority is 1 and the weight 1 |
+| `-locator` | `ADDRESS:PORT` or `ADDRESS:PORT,PRIORITY,WEIGHT`: an outer address the gateway is reached at. Without them the priority is 1 and the weight 1. `ADDRESS:PORT,PRIORITY,WEIGHT,VIA` is a via locator: a transit station's address and its key, 66 hex characters, through which the gateway is reached. A via key that is the gateway's own is refused before a stamp is used |
 | `-site` | the site the gateway serves, which is the site its grant names. Without it the command takes the site of the grant the hosts hold |
 | `-preference` | orders gateways for one prefix, highest first. 100 when not given |
 | `-tag`, `-origin-as` | tags, and the AS the prefixes originate in |
@@ -211,11 +216,38 @@ network's records in force from the hosts and holds the rule both ways:
 It cannot see the other network's grants: that owner's own command makes
 the same checks on its side.
 
+### A transit record
+
+A transit station publishes its record under its operator's topic, a
+provable topic the station's home owns: `-topic` and `-topic-proof` name
+that topic, not a network's.
+
+```sh
+bvpc transit publish -home /srv/homes/transit-t $TRANSIT \
+  -locator '[2001:db8:fffe::1]:8750' -relation customer -relation peer \
+  -endpoint https://transit.example/channel
+bvpc transit withdraw -home /srv/homes/transit-t $TRANSIT
+```
+
+| Flag | Meaning |
+|---|---|
+| `-locator` | `ADDRESS:PORT` or `ADDRESS:PORT,PRIORITY,WEIGHT`: an address the station is reached at. Give it once for each. A via key is refused |
+| `-relation` | `customer` or `peer`. Give it once for each. `customer` when not given |
+| `-endpoint` | the station's channel endpoint, at most 255 bytes |
+| `-door` | the station's door terms, hex |
+| `-as` | the station's AS number. It goes with `-evidence` |
+| `-evidence-kind` | 2, a registry attestation, or 3, a route origin authorization |
+| `-evidence` | the evidence, a file of bytes or hex, 1 to 4096 bytes |
+
+Only the topic's owner signs under it: with `-host`, a home that is not
+the owner is refused before a stamp is used (`wrong_signer`). The record
+lives 24 hours unless `-lifetime` says otherwise.
+
 ### Lifetimes, sequences and reissue
 
 | Point | Rule |
 |---|---|
-| Lifetime | 24 hours for a network record, a grant and a peering record; 1 hour for a route record. `-lifetime` sets another |
+| Lifetime | 24 hours for a network record, a grant, a peering record and a transit record; 1 hour for a route record. `-lifetime` sets another |
 | Sequence | one above the highest the home holds and the hosts hold for the record's name. `-sequence` sets another, at most 2^62: a higher one leaves no room for the records that follow, and the command says so |
 | Reissue | the same command again. It signs the same record under the next sequence, with a new expiry |
 | `-renew` | issues only when the record in force has passed half its life, and does nothing before. A timer runs the same command with `-renew` as often as it likes |

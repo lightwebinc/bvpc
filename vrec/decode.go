@@ -215,9 +215,11 @@ func DecodeGrant(body []byte) (*Grant, error) {
 	return g, nil
 }
 
-func decodeLocator(v cbor.Value) (Locator, error) {
+// decodeLocator reads a locator; self is the route's gateway, or nil for a
+// transit record's locator, which takes no via key (checkVia).
+func decodeLocator(v cbor.Value, self *[33]byte) (Locator, error) {
 	var l Locator
-	f, err := plain(v, 6)
+	f, err := plain(v, 7)
 	if err != nil {
 		return l, err
 	}
@@ -253,8 +255,51 @@ func decodeLocator(v cbor.Value) (Locator, error) {
 	if err != nil {
 		return l, err
 	}
-	return Locator{Addr: netip.AddrPortFrom(a, uint16(port)), Priority: uint8(pri), Weight: uint8(w), //nolint:gosec // bounded above
-		Transport: uint8(tr), Extra: f.Extra}, nil //nolint:gosec // bounded above
+	l = Locator{Addr: netip.AddrPortFrom(a, uint16(port)), Priority: uint8(pri), Weight: uint8(w), //nolint:gosec // bounded above
+		Transport: uint8(tr), Extra: f.Extra} //nolint:gosec // bounded above
+	if f.Has(7) {
+		via, err := f.BytesN(7, 33)
+		if err != nil {
+			return l, err
+		}
+		copy(l.Via[:], via)
+		if err := checkVia(l.Via, self); err != nil {
+			return l, err
+		}
+	}
+	return l, nil
+}
+
+func decodeLocators(f *record.Fields, k uint64, self *[33]byte) ([]Locator, error) {
+	ls, err := array(f, k, 1, MaxLocators)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Locator, len(ls))
+	for i, v := range ls {
+		if out[i], err = decodeLocator(v, self); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func decodeTerms(v cbor.Value) (*Terms, error) {
+	tf, err := plain(v, 2)
+	if err != nil {
+		return nil, err
+	}
+	t := &Terms{Extra: tf.Extra}
+	if t.Door, err = tf.BytesRange(1, 0, MaxTerms); err != nil {
+		return nil, err
+	}
+	if t.Endpoint, err = tf.Text(2); err != nil {
+		return nil, err
+	}
+	if len(t.Endpoint) > MaxEndpoint {
+		return nil, fmt.Errorf("%w: an endpoint of %d bytes", ErrField, len(t.Endpoint))
+	}
+	return t, nil
 }
 
 // DecodeRoute reads a route record and checks its form.
@@ -273,15 +318,8 @@ func DecodeRoute(body []byte) (*Route, error) {
 	if r.Prefixes, err = decodePrefixes(f, 3, false); err != nil {
 		return nil, err
 	}
-	ls, err := array(f, 4, 1, MaxLocators)
-	if err != nil {
+	if r.Locators, err = decodeLocators(f, 4, &r.Gateway); err != nil {
 		return nil, err
-	}
-	r.Locators = make([]Locator, len(ls))
-	for i, v := range ls {
-		if r.Locators[i], err = decodeLocator(v); err != nil {
-			return nil, err
-		}
 	}
 	as, has, err := optional(f, 5, math.MaxUint32)
 	if err != nil {
@@ -329,21 +367,9 @@ func DecodeRoute(body []byte) (*Route, error) {
 		r.Authority = append(r.Authority, Authority{Kind: uint8(kind), Evidence: ev, Extra: af.Extra}) //nolint:gosec // 1 to 254
 	}
 	if tv, ok := f.Get(10); ok {
-		tf, err := plain(tv, 2)
-		if err != nil {
+		if r.Terms, err = decodeTerms(tv); err != nil {
 			return nil, err
 		}
-		t := &Terms{Extra: tf.Extra}
-		if t.Door, err = tf.BytesRange(1, 0, MaxTerms); err != nil {
-			return nil, err
-		}
-		if t.Endpoint, err = tf.Text(2); err != nil {
-			return nil, err
-		}
-		if len(t.Endpoint) > MaxEndpoint {
-			return nil, fmt.Errorf("%w: an endpoint of %d bytes", ErrField, len(t.Endpoint))
-		}
-		r.Terms = t
 	}
 	if r.Expiry, err = f.Uint(11, 1, math.MaxUint64); err != nil {
 		return nil, err
@@ -481,6 +507,70 @@ func DecodePeering(body []byte) (*Peering, error) {
 	return p, nil
 }
 
+// DecodeTransit reads a transit record and checks its form.
+func DecodeTransit(body []byte) (*Transit, error) {
+	f, err := top(body, 10, MagicTransit)
+	if err != nil {
+		return nil, err
+	}
+	t := &Transit{}
+	if t.Topic, err = id32(f, 1); err != nil {
+		return nil, err
+	}
+	if t.Station, err = key33(f, 2, "station"); err != nil {
+		return nil, err
+	}
+	if t.Locators, err = decodeLocators(f, 3, nil); err != nil {
+		return nil, err
+	}
+	rs, err := array(f, 4, 1, MaxRelations)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range rs {
+		r, ok := v.(uint64)
+		if !ok || r == 0 || r > 254 {
+			return nil, fmt.Errorf("%w: a relation is 1 to 254", ErrField)
+		}
+		t.Relations = append(t.Relations, uint8(r))
+	}
+	tv, err := f.Need(5)
+	if err != nil {
+		return nil, err
+	}
+	terms, err := decodeTerms(tv)
+	if err != nil {
+		return nil, err
+	}
+	t.Terms = *terms
+	as, has, err := optional(f, 6, math.MaxUint32)
+	if err != nil {
+		return nil, err
+	}
+	t.AS, t.HasAS = uint32(as), has //nolint:gosec // bounded above
+	if has || f.Has(7) || f.Has(8) {
+		ev, err := f.Uint(7, 1, 254)
+		if err != nil {
+			return nil, err
+		}
+		t.Evidence = uint8(ev) //nolint:gosec // bounded above
+		if t.EvidenceData, err = f.BytesRange(8, 1, MaxEvidence); err != nil {
+			return nil, err
+		}
+	}
+	if err := t.checkEvidence(); err != nil {
+		return nil, err
+	}
+	if t.Expiry, err = f.Uint(9, 1, math.MaxUint64); err != nil {
+		return nil, err
+	}
+	if t.Sequence, err = f.Uint(10, 1, math.MaxUint64); err != nil {
+		return nil, err
+	}
+	t.Extra = f.Extra
+	return t, nil
+}
+
 // Decode reads the record an envelope kind names.
 func Decode(kind uint8, body []byte) (Record, error) {
 	switch kind {
@@ -492,6 +582,8 @@ func Decode(kind uint8, body []byte) (Record, error) {
 		return asRecord(DecodeNetwork(body))
 	case KindPeering:
 		return asRecord(DecodePeering(body))
+	case KindTransit:
+		return asRecord(DecodeTransit(body))
 	}
 	return nil, fmt.Errorf("%w: %d", ErrKind, kind)
 }

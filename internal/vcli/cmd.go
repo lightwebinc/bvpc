@@ -46,11 +46,14 @@ const usage = `bvpc: the records of a virtual network
   bvpc network create    -home DIR NETWORK -group-hall H -group-origin HEX -group-id HEX
   bvpc grant             -home DIR NETWORK -member KEY -prefix PREFIX[,MAX] [-role member|border] [-as N] [-site NAME]
   bvpc grant withdraw    -home DIR NETWORK -member KEY
-  bvpc route publish     -home DIR NETWORK -prefix PREFIX -locator ADDRESS:PORT[,PRIORITY,WEIGHT]
+  bvpc route publish     -home DIR NETWORK -prefix PREFIX -locator ADDRESS:PORT[,PRIORITY,WEIGHT[,VIA]]
                          [-peer NETWORK -peer-topic-proof FILE [-peer-host URL]]
   bvpc route withdraw    -home DIR NETWORK
   bvpc peer              -home DIR NETWORK -peer NETWORK -import PREFIX[,MAX] [-export PREFIX[,MAX]] -border KEY
   bvpc peer withdraw     -home DIR NETWORK -peer NETWORK
+  bvpc transit publish   -home DIR NETWORK -locator ADDRESS:PORT[,PRIORITY,WEIGHT] -endpoint URL
+                         [-relation customer|peer] [-door HEX] [-as N -evidence-kind 2|3 -evidence FILE]
+  bvpc transit withdraw  -home DIR NETWORK
   bvpc submit            -topic NAME -in FILE -host URL [-host URL]
   bvpc show              NETWORK
   bvpc verify            NETWORK [-in FILE]
@@ -58,6 +61,7 @@ const usage = `bvpc: the records of a virtual network
   bvpc export assertions NETWORK [-out FILE] [-partial]
 
 NETWORK is: -topic NAME -topic-proof FILE -headers SOURCE -host URL [-host URL]
+(for transit, -topic is the transit operator's topic)
 Each command prints its flags with -h. docs/command.md describes them all.
 `
 
@@ -610,6 +614,8 @@ func init() {
 		"route withdraw":    routeWithdraw,
 		"peer":              peerCmd,
 		"peer withdraw":     peerWithdraw,
+		"transit publish":   transitPublish,
+		"transit withdraw":  transitWithdraw,
 		"submit":            submitCmd,
 		"show":              showCmd,
 		"verify":            verifyCmd,
@@ -913,7 +919,7 @@ func routePublish(ctx context.Context, c *cmd, args []string) error {
 	c.signing(routeLife)
 	var prefixes, locators, tags multi
 	c.fs.Var(&prefixes, "prefix", "a prefix this gateway reaches; give it once for each")
-	c.fs.Var(&locators, "locator", "an outer address the gateway is reached at, as ADDRESS:PORT or ADDRESS:PORT,PRIORITY,WEIGHT; give it once for each")
+	c.fs.Var(&locators, "locator", "an outer address the gateway is reached at, as ADDRESS:PORT or ADDRESS:PORT,PRIORITY,WEIGHT, or a transit station's address and key as ADDRESS:PORT,PRIORITY,WEIGHT,VIA; give it once for each")
 	c.fs.Var(&tags, "tag", "a tag; give it once for each")
 	site := c.fs.String("site", "", "the site this gateway serves, which is the site its grant names (default: the site of the grant the hosts hold)")
 	pref := c.fs.Uint("preference", vrec.DefaultPreference, "orders gateways for one prefix, highest first")
@@ -942,7 +948,7 @@ func routePublish(ctx context.Context, c *cmd, args []string) error {
 		return usagef("%v", err)
 	}
 	for _, s := range locators {
-		l, err := parseLocator(s)
+		l, err := parseLocator(s, true)
 		if err != nil {
 			return usagef("%v", err)
 		}
@@ -953,6 +959,11 @@ func routePublish(ctx context.Context, c *cmd, args []string) error {
 		return err
 	}
 	defer h.Close()
+	for _, l := range a.Locators {
+		if l.Via == h.id {
+			return usagef("locator %s: a gateway is not its own transit", l.Addr)
+		}
+	}
 	name, peerNet, err := routeName(n, h, *peer)
 	if err != nil {
 		return err
@@ -1115,6 +1126,79 @@ func peerWithdraw(ctx context.Context, c *cmd, args []string) error {
 	}
 	defer h.Close()
 	return c.withdraw(ctx, n, h, vrec.Name{Network: n.id, Kind: vrec.KindPeering, Peer: id})
+}
+
+// transitPublish signs and submits a transit station's record under its
+// operator's topic. The station is the home's identity, which owns that
+// topic.
+func transitPublish(ctx context.Context, c *cmd, args []string) error {
+	c.network()
+	c.signing(ownerLife)
+	var locators, relations multi
+	c.fs.Var(&locators, "locator", "an address the station is reached at, as ADDRESS:PORT or ADDRESS:PORT,PRIORITY,WEIGHT; give it once for each")
+	c.fs.Var(&relations, "relation", "a relation the station offers, customer or peer; give it once for each (default: customer)")
+	door := c.fs.String("door", "", "the station's door terms, hex (default: none)")
+	endpoint := c.fs.String("endpoint", "", "the station's channel endpoint, a URL of at most 255 bytes")
+	as := c.fs.Uint64("as", 0, "the station's AS number (0 = none); needs -evidence-kind and -evidence")
+	evKind := c.fs.Uint64("evidence-kind", 0, "the kind of evidence that binds the AS number: 2, a registry attestation, or 3, a route origin authorization")
+	evFile := c.fs.String("evidence", "", "the evidence that binds the AS number, a file of bytes or hex, 1 to 4096 bytes")
+	if err := c.parse(args); err != nil {
+		return err
+	}
+	a := transitArgs{Relations: relations, Endpoint: *endpoint, AS: *as, EvidenceKind: *evKind}
+	for _, s := range locators {
+		l, err := parseLocator(s, false)
+		if err != nil {
+			return usagef("%v", err)
+		}
+		a.Locators = append(a.Locators, l)
+	}
+	var err error
+	if *door != "" {
+		if a.Door, err = hex.DecodeString(*door); err != nil {
+			return usagef("-door is hex")
+		}
+	}
+	if len(a.Endpoint) > vrec.MaxEndpoint {
+		return usagef("-endpoint is at most %d bytes", vrec.MaxEndpoint)
+	}
+	if (*as == 0) != (*evFile == "") {
+		return usagef("-as and -evidence go together")
+	}
+	if *evFile != "" {
+		if a.Evidence, err = readBinary(*evFile); err != nil {
+			return err
+		}
+	}
+	n, h, view, err := c.signer(ctx, false)
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	exp, err := expiry(n.now, c.life)
+	if err != nil {
+		return usagef("%v", err)
+	}
+	if _, err := buildTransit(n.id, h.id, a, 1, exp); err != nil {
+		return usagef("%v", err)
+	}
+	return c.issue(ctx, n, h, view, vrec.Name{Network: n.id, Kind: vrec.KindTransit, Subject: h.id}, func(seq uint64) (vrec.Record, error) {
+		return buildTransit(n.id, h.id, a, seq, exp)
+	})
+}
+
+func transitWithdraw(ctx context.Context, c *cmd, args []string) error {
+	c.network()
+	c.signing(ownerLife)
+	if err := c.parse(args); err != nil {
+		return err
+	}
+	n, h, _, err := c.signer(ctx, true)
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	return c.withdraw(ctx, n, h, vrec.Name{Network: n.id, Kind: vrec.KindTransit, Subject: h.id})
 }
 
 // submitCmd sends a carrier a signing command wrote to hosts: the same

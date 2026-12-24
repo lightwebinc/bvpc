@@ -174,9 +174,14 @@ def prefix(text, maxlen=None):
     return mp(m)
 
 
-def locator(addr, port, priority, weight):
+def locator(addr, port, priority, weight, via=None):
+    """A locator; via, when given, is the key of the transit station the
+    gateway is reached through (key 7), and addr is the station's."""
     a = ipaddress.ip_address(addr)
-    return mp({1: u(1 if a.version == 4 else 2), 2: bs(a.packed), 3: u(port), 4: u(priority), 5: u(weight), 6: u(1)})
+    m = {1: u(1 if a.version == 4 else 2), 2: bs(a.packed), 3: u(port), 4: u(priority), 5: u(weight), 6: u(1)}
+    if via is not None:
+        m[7] = bs(via)
+    return mp(m)
 
 
 def key(seed):
@@ -189,6 +194,8 @@ GW_A = key(0x21)
 GW_B = key(0x22)
 PUB_A = compressed(mul(GW_A, G))
 PUB_B = compressed(mul(GW_B, G))
+STATION = key(0x31)
+PUB_T = compressed(mul(STATION, G))
 
 SHEET_X = hashlib.sha256(b"bvpc vector sheet x").hexdigest()
 SHEET_Y = hashlib.sha256(b"bvpc vector sheet y").hexdigest()
@@ -196,6 +203,8 @@ DATA_X = "tm_pt_" + SHEET_X + "_1"
 CONTROL_X = "tm_pt_" + SHEET_X + "_2"
 NET_X = hashlib.sha256(DATA_X.encode()).digest()
 NET_Y = hashlib.sha256(("tm_pt_" + SHEET_Y + "_1").encode()).digest()
+SHEET_T = hashlib.sha256(b"bvpc vector sheet t").hexdigest()
+TOPIC_T = hashlib.sha256(("tm_pt_" + SHEET_T + "_1").encode()).digest()
 EXPIRY = 1900000000
 
 HALL = "bvpc_abcdefghij"
@@ -292,7 +301,83 @@ def peering_closed():
     })
 
 
+def route_via(via=PUB_T):
+    """The route record of the gateway the grant names, reached directly
+    and through the transit station of the transit record (a via locator
+    at the station's address)."""
+    return mp({
+        0: bs(b"gwo\x01"), 1: bs(NET_X), 2: bs(PUB_A),
+        3: aset([prefix("2001:db8:a:1::/64")]),
+        4: aset([locator("2001:db8:ffff::a", 8750, 1, 1), locator("2001:db8:fffe::1", 8750, 2, 1, via)]),
+        6: bs(b"a"), 7: u(100), 8: aset([]),
+        9: aset([mp({1: u(1), 2: bs(b"")})]),
+        11: u(EXPIRY), 12: u(6),
+    })
+
+
+def transit(evidence=2):
+    """A transit record that offers both relations and binds an AS number
+    by a registry attestation (kind 2). The evidence bytes are a stand-in:
+    this package holds their length only."""
+    return mp({
+        0: bs(b"gws\x01"), 1: bs(TOPIC_T), 2: bs(PUB_T),
+        3: aset([locator("2001:db8:fffe::1", 8750, 1, 1), locator("192.0.2.31", 8750, 2, 1)]),
+        4: aset([u(1), u(2)]),
+        5: mp({1: bs(b"\x01"), 2: ts("https://transit.example/channel")}),
+        6: u(64500), 7: u(evidence), 8: bs(b"rsc stand-in"),
+        9: u(EXPIRY), 10: u(1),
+    })
+
+
+def transit_plain():
+    """A transit record with no AS number, one relation, empty door terms
+    and a key the format does not define (24), which a reader keeps."""
+    return mp({
+        0: bs(b"gws\x01"), 1: bs(TOPIC_T), 2: bs(PUB_T),
+        3: aset([locator("2001:db8:fffe::1", 8750, 0, 1)]),
+        4: aset([u(1)]),
+        5: mp({1: bs(b""), 2: ts("")}),
+        9: u(EXPIRY), 10: u(2),
+        24: bs(b"later"),
+    })
+
+
 # --- records a reader refuses ------------------------------------------------
+
+
+def transit_via():
+    """A transit record whose locator names a station to go through."""
+    return mp({
+        0: bs(b"gws\x01"), 1: bs(TOPIC_T), 2: bs(PUB_T),
+        3: aset([locator("2001:db8:fffe::1", 8750, 0, 1, PUB_B)]),
+        4: aset([u(1)]),
+        5: mp({1: bs(b""), 2: ts("")}),
+        9: u(EXPIRY), 10: u(1),
+    })
+
+
+def transit_as_alone():
+    """An AS number with no evidence."""
+    return mp({
+        0: bs(b"gws\x01"), 1: bs(TOPIC_T), 2: bs(PUB_T),
+        3: aset([locator("2001:db8:fffe::1", 8750, 0, 1)]),
+        4: aset([u(1)]),
+        5: mp({1: bs(b""), 2: ts("")}),
+        6: u(64500),
+        9: u(EXPIRY), 10: u(1),
+    })
+
+
+def transit_no_relation():
+    """A relation list that is given and empty."""
+    return mp({
+        0: bs(b"gws\x01"), 1: bs(TOPIC_T), 2: bs(PUB_T),
+        3: aset([locator("2001:db8:fffe::1", 8750, 0, 1)]),
+        4: arr([]),
+        5: mp({1: bs(b""), 2: ts("")}),
+        9: u(EXPIRY), 10: u(1),
+    })
+
 
 
 def route_border(site):
@@ -344,9 +429,20 @@ VECTORS = [
     ("peering-far", 5, OWNER_Y, peering_far()),
     ("peering-closed", 5, OWNER_Y, peering_closed()),
     ("table", 1, OWNER, table()),
+    ("route-via", 3, GW_A, route_via()),
+    ("transit", 6, STATION, transit()),
+    ("transit-plain", 6, STATION, transit_plain()),
     # Refused by form: the record does not decode.
     ("refuse-network-period", 4, OWNER, network(86401)),
     ("refuse-peering-export-empty", 5, OWNER, peering_empty_export()),
+    ("refuse-route-via-self", 3, GW_A, route_via(PUB_A)),
+    ("refuse-transit-via", 6, STATION, transit_via()),
+    ("refuse-transit-as-alone", 6, STATION, transit_as_alone()),
+    ("refuse-transit-evidence-grant", 6, STATION, transit(1)),
+    ("refuse-transit-no-relation", 6, STATION, transit_no_relation()),
+    # Well formed and signed by the operator's owner key, not the station
+    # the record names: refused by Check.
+    ("refuse-transit-signer", 6, OWNER, transit()),
     # Well formed and signed, and refused by the checks, against the grants
     # and the peering records above.
     ("refuse-route-site", 3, GW_A, route(b"b")),

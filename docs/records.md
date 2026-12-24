@@ -1,6 +1,7 @@
 # The records
 
-Package `vrec` holds the four signed records of a virtual network and the
+Package `vrec` holds the four signed records of a virtual network, the
+transit record of a station that carries between networks, and the
 envelope each one travels in. This page gives every field with its number
 and its ranges, the rules for naming and replacing a record, the checks a
 holder makes, the sizes, and the vectors.
@@ -8,7 +9,7 @@ holder makes, the sizes, and the vectors.
 Nothing here is frozen. Every identifier may change until a record is
 first published under it.
 
-## The four records
+## The records
 
 | Record | Envelope kind | Magic | Signed by | Says |
 |---|---|---|---|---|
@@ -16,11 +17,13 @@ first published under it.
 | Route record | 3 | `gwo` `0x01` | the gateway it names | where that gateway's prefixes live |
 | Network record | 4 | `gwn` `0x01` | the network's owner | what every gateway of the network agrees on |
 | Peering record | 5 | `gwp` `0x01` | the network's owner | which prefixes the network accepts from another, which of its own it opens to it, and through which gateways |
+| Transit record | 6 | `gws` `0x01` | the transit station it names | where a station that carries other networks' batches is reached, the relations it offers, its terms |
 
 The envelope, the grant and the route record are the ones of bgateway's
 static file. A grant or a route record written by this package has the
 same bytes it has inside that file's table. Envelope kind 1 is the static
-file's table, which this package does not read.
+file's table, which this package does not read; its magic is `gwt`
+`0x01`, so the transit record takes `gws`.
 
 ## Encoding
 
@@ -44,7 +47,7 @@ A body is at most 65,536 bytes, and an envelope at most 65,792.
 | Key | Field | Form |
 |---|---|---|
 | 0 | magic | `gwf` `0x01` |
-| 1 | kind | 2 a grant, 3 a route record, 4 a network record, 5 a peering record |
+| 1 | kind | 2 a grant, 3 a route record, 4 a network record, 5 a peering record, 6 a transit record |
 | 2 | body | bytes, 1 to 65,536: the record |
 | 3 | signer | 33-byte compressed key, valid |
 | 4 | signature | DER, 8 to 72 bytes, low S |
@@ -175,6 +178,53 @@ network. An export list that is given holds at least one prefix. A key 7
 with an empty list is refused, so a record that opens nothing has one
 encoding.
 
+## Transit record
+
+A transit station forwards batches of other networks between its
+neighbors. It holds no network's tables, so its record names no network:
+key 1 is the transit operator's own topic, the topic the record travels
+on, one topic per operator. The station signs it, and the station is that
+topic's owner.
+
+| Key | Field | Form |
+|---|---|---|
+| 0 | magic | `gws` `0x01` |
+| 1 | topic | 32 bytes, the transit topic's TopicID |
+| 2 | station | 33-byte key, valid |
+| 3 | locators | list of 1 to 16, as a route record's, with no via key |
+| 4 | relations | list of 1 to 8 numbered values: 1 customer (carries a neighbor's traffic onward, for pay), 2 peer (carries between the two parties' own customers) |
+| 5 | terms | a map: 1 door terms (bytes, 0 to 1024), 2 channel endpoint (text, at most 255 bytes) |
+| 6 | AS number | optional, 32 bits |
+| 7 | evidence kind | with key 6 only, and then required: 2 a registry attestation or 3 a route origin authorization. 1 and 4 are refused; another value in range is kept and binds nothing |
+| 8 | evidence | with key 6 only, and then required: 1 to 4096 bytes |
+| 9 | expiry | Unix seconds, 1 or more |
+| 10 | sequence | 1 or more |
+
+This package holds the evidence to its kind and length; it does not read
+the evidence itself.
+
+## The via locator
+
+A route record names the transit stations its gateway may be reached
+through. A via locator is a locator of the route record with key 7: the
+station's key. Its address, port, priority and weight are the station's,
+weighed against the gateway's direct locators as any other. The
+destination chooses its providers, as a customer does.
+
+| Rule | Refused as |
+|---|---|
+| Key 7 is a valid 33-byte key | bcommon `record` `ErrRange`, `ErrField` |
+| A via key is not the route's own gateway | `ErrField` |
+| A transit record's locators carry no via key | `ErrField` |
+
+A reader that does not know key 7 keeps it and writes it back, as any
+key below 64, so a route record with a via locator has the same bytes in
+bgateway's static file.
+
+A sender sets a hop limit on a batch it sends through transit;
+`vrec.DefaultHopLimit` is 4. The hop carrier that carries it is not a
+record of this package.
+
 ## Crossing a border
 
 A border gateway holds the two records of a pair, each checked under its
@@ -215,6 +265,7 @@ Locator (a map with no magic):
 | 4 | priority | 0 to 255, lower is tried first |
 | 5 | weight | 0 to 255 |
 | 6 | transport | 1 the link, over TCP |
+| 7 | via | optional, 33 bytes: a transit station's key, in a route record only (see the via locator) |
 
 ## Names and replacement
 
@@ -226,6 +277,7 @@ One record is in force for a name (`NameOf`).
 | Member grant | the network and the member |
 | Route record | the network, the gateway, the authority kind (1 or 4) and, for authority kind 4, the peer |
 | Peering record | the network and the peer |
+| Transit record | the topic and the station |
 
 A holder keeps, for each name, the highest sequence it took and the
 SHA-256 of that record's body (`Held`, `Hash`). `Supersedes` decides what
@@ -253,12 +305,12 @@ and the owner the data topic's proof names (`Owner`).
 | Order | Check | Refused as |
 |---|---|---|
 | 0 | the holder's clock is set: not zero, and after 1970 | `ErrNoClock` |
-| 1 | the envelope parses, with no key but its five, and its kind is 2 to 5 | bcommon `record` errors, `ErrCritical`, `ErrField`, `ErrKind` |
+| 1 | the envelope parses, with no key but its five, and its kind is 2 to 6 | bcommon `record` errors, `ErrCritical`, `ErrField`, `ErrKind` |
 | 2 | the signer is `Stamp` | `ErrStamp` |
 | 3 | the signature is the signer's | `ErrSignature` |
 | 4 | the record parses; a grant of evidence kind 1 carries no evidence bytes; a route record shows one authority, kind 1 or 4, in the form above | bcommon `record` errors, `ErrCritical`, `ErrField` |
-| 5 | the record names `State.Network` | `ErrNetwork` |
-| 6 | the signer may sign this kind: `Owner` for a network record, a grant and a peering record; the gateway it names for a route record | `ErrNoOwner` when no valid owner is given, `ErrSigner` |
+| 5 | the record names `State.Network`; for a transit record, `State.Network` is the transit topic | `ErrNetwork` |
+| 6 | the signer may sign this kind: `Owner` for a network record, a grant and a peering record; the gateway it names for a route record; for a transit record, `Owner`, which is the station it names | `ErrNoOwner` when no valid owner is given, `ErrSigner` |
 | 7 | for a route record by peering: the holder has this network's peering record for that peer, expired or not | `ErrPeering` |
 | 8 | the sequence is not below the one held for the name, and the body is the same if the sequence is | `ErrSequence`, `ErrDifferent` |
 
@@ -302,6 +354,9 @@ Bytes, for the vectors in `vrec/testdata` (`make sizes`):
 | Network record | 213 | 334 |
 | Peering record: one imported prefix, one exported prefix, one border gateway | 160 | 281 |
 | Peering record with no export list: one imported prefix, one border gateway | 141 | 263 |
+| Route record: one prefix, a direct locator and a via locator, a site | 219 | 341 |
+| Transit record: two locators, two relations, terms, an AS number with 12 bytes of evidence | 201 | 323 |
+| Transit record: one locator, one relation, empty terms, one kept key | 136 | 257 |
 
 The envelope adds 121 or 122 bytes with a 70 or 71 byte signature, and one
 more when the body is over 255 bytes.
@@ -309,9 +364,10 @@ more when the body is over 255 bytes.
 | Record | Smallest body | Largest body without kept keys |
 |---|---|---|
 | Member grant | 99 | 5,956 |
-| Route record | 121 | 37,410 |
+| Route record | 121 | 37,986, every locator a via locator |
 | Network record | 206 | 265 |
 | Peering record | 129 | 4,085 |
+| Transit record | 110 | 6,035 |
 
 ## Vectors
 
@@ -319,8 +375,10 @@ more when the body is over 255 bytes.
 envelope, to `vrec/testdata`. Between them the vectors hold a grant with
 and without an AS number, with and without a site, IPv6 and IPv4
 prefixes, a route record by a grant and one by peering, the two peering
-records of a pair, a peering record with no export list, and a kept key of
-24, the first whose head takes two bytes (no defined key is above 12).
+records of a pair, a peering record with no export list, a route record
+with a via locator, two transit records (with and without an AS number),
+and a kept key of 24, the first whose head takes two bytes (no defined key
+is above 12).
 
 It also writes records a reader refuses, as `refuse-*`:
 
@@ -332,10 +390,17 @@ It also writes records a reader refuses, as `refuse-*`:
 | `refuse-route-site-none` | a route that names a site under the grant in `grant-border`, which names none | `ErrSite`, by `Authorized` |
 | `refuse-route-export` | a route by peering for a /64, inside this network's import list and longer than the /56 the peer's record in `peering-far` exports | `ErrExport`, by `Authorized` |
 | `refuse-route-closed` | a route by peering against the peer's record in `peering-closed`, which exports nothing | `ErrExport`, by `Authorized` |
+| `refuse-route-via-self` | a route whose via locator names its own gateway | `ErrField`, by the decoder |
+| `refuse-transit-via` | a transit record whose locator has a via key | `ErrField`, by the decoder |
+| `refuse-transit-as-alone` | an AS number with no evidence kind or evidence | bcommon `record` `ErrMissing`, by the decoder |
+| `refuse-transit-evidence-grant` | an AS number by evidence kind 1, a grant | `ErrField`, by the decoder |
+| `refuse-transit-no-relation` | a relation list that is given and empty | bcommon `record` `ErrList`, by the decoder |
+| `refuse-transit-signer` | the transit record signed by the owner key of the route vectors, not the station it names | `ErrSigner`, by `Check` |
 
-The last four are well formed and signed: `Check` takes them, and
-`Authorized` refuses them against the grants and peering records of the
-other vectors.
+The four `refuse-route-site*`, `refuse-route-export` and
+`refuse-route-closed` vectors are well formed and signed: `Check` takes
+them, and `Authorized` refuses them against the grants and peering records
+of the other vectors.
 
 The generator shares no code with the package or with
 the libraries the package builds on: the CBOR, the curve, the
@@ -359,8 +424,9 @@ from a documentation or local range.
 
 | Name | What it does |
 |---|---|
-| `Grant`, `Route`, `Network`, `Peering` | the records; each has `Kind` and `Encode` |
-| `DecodeGrant`, `DecodeRoute`, `DecodeNetwork`, `DecodePeering`, `Decode` | read a body |
+| `Grant`, `Route`, `Network`, `Peering`, `Transit` | the records; each has `Kind` and `Encode` |
+| `DecodeGrant`, `DecodeRoute`, `DecodeNetwork`, `DecodePeering`, `DecodeTransit`, `Decode` | read a body |
+| `Locator.Via`, `Locator.HasVia`, `Transit.Offers`, `DefaultHopLimit` | the via locator, a station's relations, the sender's default hop limit |
 | `Sign` | write a signed envelope with a BRC-100 wallet |
 | `Parse`, `Envelope.Verify`, `Envelope.Record` | read an envelope's form, check its signature, read its body |
 | `NameOf`, `Hash`, `Held`, `Supersedes`, `Expired`, `Live` | naming and replacement |

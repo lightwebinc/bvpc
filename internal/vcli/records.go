@@ -91,19 +91,30 @@ func parsePrefixes(in []string, withMax bool) ([]vrec.Prefix, error) {
 	return out, nil
 }
 
-// parseLocator reads "ADDRESS:PORT" or "ADDRESS:PORT,PRIORITY,WEIGHT". A
-// locator given without them takes priority 1 and weight 1.
-func parseLocator(s string) (vrec.Locator, error) {
+// parseLocator reads "ADDRESS:PORT", "ADDRESS:PORT,PRIORITY,WEIGHT" or,
+// where via is read, "ADDRESS:PORT,PRIORITY,WEIGHT,VIA": a via locator, the
+// gateway reached through the transit station of key VIA at the station's
+// address. A locator given without them takes priority 1 and weight 1.
+func parseLocator(s string, via bool) (vrec.Locator, error) {
 	f := strings.Split(s, ",")
 	l := vrec.Locator{Priority: 1, Weight: 1, Transport: vrec.TransportLink}
 	var err error
 	if l.Addr, err = netip.ParseAddrPort(f[0]); err != nil {
 		return l, fmt.Errorf("locator %q: %w", s, err)
 	}
-	if len(f) != 1 && len(f) != 3 {
+	switch {
+	case len(f) == 4 && !via:
+		return l, fmt.Errorf("locator %q: a transit station's locator goes through no other station", s)
+	case len(f) == 4:
+		if l.Via, err = parseKey(f[3], "the via key"); err != nil {
+			return l, fmt.Errorf("locator %q: %w", s, err)
+		}
+	case len(f) != 1 && len(f) != 3 && via:
+		return l, fmt.Errorf("locator %q: ADDRESS:PORT, ADDRESS:PORT,PRIORITY,WEIGHT or ADDRESS:PORT,PRIORITY,WEIGHT,VIA", s)
+	case len(f) != 1 && len(f) != 3:
 		return l, fmt.Errorf("locator %q: ADDRESS:PORT or ADDRESS:PORT,PRIORITY,WEIGHT", s)
 	}
-	if len(f) == 3 {
+	if len(f) >= 3 {
 		p, perr := strconv.ParseUint(f[1], 10, 8)
 		w, werr := strconv.ParseUint(f[2], 10, 8)
 		if perr != nil || werr != nil {
@@ -205,6 +216,57 @@ func buildRoute(network [32]byte, gateway [33]byte, a routeArgs, seq, exp uint64
 	return r, nil
 }
 
+// transitArgs is what a transit station says of itself.
+type transitArgs struct {
+	Locators []vrec.Locator
+	// Relations are "customer" and "peer".
+	Relations []string
+	Door      []byte
+	Endpoint  string
+	// AS is the station's AS number; zero is none. EvidenceKind and
+	// Evidence go with it.
+	AS           uint64
+	EvidenceKind uint64
+	Evidence     []byte
+}
+
+// buildTransit is a transit station's record under its operator's topic.
+func buildTransit(topic [32]byte, station [33]byte, a transitArgs, seq, exp uint64) (*vrec.Transit, error) {
+	if len(a.Locators) == 0 {
+		return nil, errors.New("at least one locator is required")
+	}
+	t := &vrec.Transit{Topic: topic, Station: station, Locators: a.Locators,
+		Terms: vrec.Terms{Door: a.Door, Endpoint: a.Endpoint}, Expiry: exp, Sequence: seq}
+	rels := a.Relations
+	if len(rels) == 0 {
+		rels = []string{"customer"}
+	}
+	for _, r := range rels {
+		switch r {
+		case "customer":
+			t.Relations = append(t.Relations, vrec.RelationCustomer)
+		case "peer":
+			t.Relations = append(t.Relations, vrec.RelationPeer)
+		default:
+			return nil, fmt.Errorf("relation %q: customer or peer", r)
+		}
+	}
+	switch {
+	case a.AS == 0 && (a.EvidenceKind != 0 || len(a.Evidence) != 0):
+		return nil, errors.New("evidence goes with an AS number")
+	case a.AS > 1<<32-1:
+		return nil, fmt.Errorf("AS number %d is out of range", a.AS)
+	case a.AS != 0 && a.EvidenceKind != uint64(vrec.EvidenceAttestation) && a.EvidenceKind != uint64(vrec.EvidenceOrigin):
+		return nil, fmt.Errorf("an AS number needs evidence of kind %d (a registry attestation) or %d (a route origin authorization)", vrec.EvidenceAttestation, vrec.EvidenceOrigin)
+	case a.AS != 0:
+		t.AS, t.HasAS, t.Evidence, t.EvidenceData = uint32(a.AS), true, uint8(a.EvidenceKind), a.Evidence
+	}
+	if _, err := t.Encode(); err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
 // errClash is a peering refused because the prefixes clash.
 var errClash = errors.New("peering refused: the prefixes clash")
 
@@ -266,6 +328,10 @@ func withdrawal(r vrec.Record, seq uint64) (vrec.Record, error) {
 		c := *v
 		c.Sequence, c.Expiry = seq, withdrawnAt
 		return &c, nil
+	case *vrec.Transit:
+		c := *v
+		c.Sequence, c.Expiry = seq, withdrawnAt
+		return &c, nil
 	}
 	return nil, errors.New("no record to withdraw")
 }
@@ -280,6 +346,8 @@ func kindName(k uint8) string {
 		return "network"
 	case vrec.KindPeering:
 		return "peering"
+	case vrec.KindTransit:
+		return "transit"
 	}
 	return fmt.Sprintf("kind %d", k)
 }
@@ -296,6 +364,8 @@ func nameText(n vrec.Name) string {
 		return fmt.Sprintf("route of %x", n.Subject)
 	case vrec.KindPeering:
 		return fmt.Sprintf("peering with %x", n.Peer)
+	case vrec.KindTransit:
+		return fmt.Sprintf("transit record of %x", n.Subject)
 	}
 	return "network record"
 }

@@ -69,10 +69,7 @@ func describe(w io.Writer, k *vlook.Kept) {
 		}
 		say(w, "  grant to %x: %s, %s, %s, %s\n    %s\n", r.Member, roleText(r.Role), as, site, head, prefixText(r.Prefixes, true))
 	case *vrec.Route:
-		at := make([]string, len(r.Locators))
-		for i, l := range r.Locators {
-			at[i] = fmt.Sprintf("%s (priority %d, weight %d)", l.Addr, l.Priority, l.Weight)
-		}
+		at := locatorText(r.Locators)
 		by := "by its grant"
 		if k.Name.Authority == vrec.EvidencePeering {
 			by = fmt.Sprintf("for peer %x", k.Name.Peer)
@@ -89,7 +86,37 @@ func describe(w io.Writer, k *vlook.Kept) {
 			exports = prefixText(r.Export, true)
 		}
 		say(w, "  peering with %x: %s\n    imports %s\n    exports %s\n    borders %s\n", r.Peer, head, prefixText(r.Import, true), exports, strings.Join(bs, ", "))
+	case *vrec.Transit:
+		rels := make([]string, len(r.Relations))
+		for i, rel := range r.Relations {
+			switch rel {
+			case vrec.RelationCustomer:
+				rels[i] = "customer"
+			case vrec.RelationPeer:
+				rels[i] = "peer"
+			default:
+				rels[i] = fmt.Sprintf("relation %d", rel)
+			}
+		}
+		as := "no AS number"
+		if r.HasAS {
+			as = fmt.Sprintf("AS %d by evidence kind %d (%d bytes)", r.AS, r.Evidence, len(r.EvidenceData))
+		}
+		say(w, "  transit record of %x: %s\n    offers %s, %s\n    at %s\n    endpoint %q, door terms %d bytes\n", r.Station, head,
+			strings.Join(rels, ", "), as, strings.Join(locatorText(r.Locators), ", "), r.Terms.Endpoint, len(r.Terms.Door))
 	}
+}
+
+// locatorText is each locator as a person reads it.
+func locatorText(ls []vrec.Locator) []string {
+	at := make([]string, len(ls))
+	for i, l := range ls {
+		at[i] = fmt.Sprintf("%s (priority %d, weight %d)", l.Addr, l.Priority, l.Weight)
+		if l.HasVia() {
+			at[i] = fmt.Sprintf("%s (priority %d, weight %d, via %x)", l.Addr, l.Priority, l.Weight, l.Via)
+		}
+	}
+	return at
 }
 
 // differences lists, for each host, the names it lacks or holds at a lower

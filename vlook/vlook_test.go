@@ -270,21 +270,27 @@ func TestConflictAndOrder(t *testing.T) {
 func TestQuestion(t *testing.T) {
 	net := fmt.Sprintf("%064x", 7)
 	for q, ok := range map[string]bool{
-		`{"q":"network","network":"` + net + `"}`:                                                    true,
-		`{"q":"changes","network":"` + net + `","after":4,"host":"ab","cursor":"1.9","limit":1024}`:  true,
-		`{"q":"gateway","network":"` + net + `","gateway":"02` + net + `"}`:                          true,
-		`{"q":"changes","network":"` + net + `","limit":1025}`:                                       false,
-		`{"q":"changes","network":"` + net + `","limit":-1}`:                                         false,
-		`{"q":"network","network":"` + net + `","cursor":"0.1"}`:                                     false,
-		`{"q":"records","network":"` + net + `","gateway":"02` + net + `"}`:                          false,
-		`{"q":"records","network":"` + net + `","cursor":"` + net + `"}`:                             false,
-		`{"q":"records","network":"` + net[:62] + `"}`:                                               false,
-		`{"q":"peering","network":"` + net + `","peer":"` + fmt.Sprintf("%064x", 8) + `"}`:           true,
-		`{"q":"peering","network":"` + net + `"}`:                                                    false,
-		`{"q":"peering","network":"` + net + `","peer":"` + net + `"}`:                               false,
-		`{"q":"peering","network":"` + net + `","peer":"` + net[:62] + `"}`:                          false,
-		`{"q":"peering","network":"` + net + `","peer":"` + fmt.Sprintf("%064x", 8) + `","after":1}`: false,
-		`{"q":"changes","network":"` + net + `","peer":"` + fmt.Sprintf("%064x", 8) + `"}`:           false,
+		`{"q":"network","network":"` + net + `"}`:                                                     true,
+		`{"q":"changes","network":"` + net + `","after":4,"host":"ab","cursor":"1.9","limit":1024}`:   true,
+		`{"q":"gateway","network":"` + net + `","gateway":"02` + net + `"}`:                           true,
+		`{"q":"changes","network":"` + net + `","limit":1025}`:                                        false,
+		`{"q":"changes","network":"` + net + `","limit":-1}`:                                          false,
+		`{"q":"network","network":"` + net + `","cursor":"0.1"}`:                                      false,
+		`{"q":"records","network":"` + net + `","gateway":"02` + net + `"}`:                           false,
+		`{"q":"records","network":"` + net + `","cursor":"` + net + `"}`:                              false,
+		`{"q":"records","network":"` + net[:62] + `"}`:                                                false,
+		`{"q":"peering","network":"` + net + `","peer":"` + fmt.Sprintf("%064x", 8) + `"}`:            true,
+		`{"q":"peering","network":"` + net + `"}`:                                                     false,
+		`{"q":"peering","network":"` + net + `","peer":"` + net + `"}`:                                false,
+		`{"q":"peering","network":"` + net + `","peer":"` + net[:62] + `"}`:                           false,
+		`{"q":"peering","network":"` + net + `","peer":"` + fmt.Sprintf("%064x", 8) + `","after":1}`:  false,
+		`{"q":"changes","network":"` + net + `","peer":"` + fmt.Sprintf("%064x", 8) + `"}`:            false,
+		`{"q":"transit","network":"` + net + `","station":"02` + net + `"}`:                           true,
+		`{"q":"transit","network":"` + net + `"}`:                                                     false,
+		`{"q":"transit","network":"` + net + `","station":"` + net + `"}`:                             false,
+		`{"q":"transit","network":"` + net + `","station":"02` + net + `","cursor":"0.1"}`:            false,
+		`{"q":"transit","network":"` + net + `","station":"02` + net + `","gateway":"02` + net + `"}`: false,
+		`{"q":"gateway","network":"` + net + `","gateway":"02` + net + `","station":"02` + net + `"}`: false,
 	} {
 		if _, err := vlook.ParseQuestion([]byte(q)); (err == nil) != ok {
 			t.Errorf("%s: %v", q, err)
@@ -369,5 +375,66 @@ func TestPeerRecord(t *testing.T) {
 		Held: func(vrec.Name) *vrec.Held { return held }})
 	if err != nil || got != nil || reps[0].Refused[vrec.ReasonSequence] != 1 {
 		t.Fatalf("below the asker's floor: %+v %+v %v", got, reps, err)
+	}
+}
+
+// TestTransitRecord: a station's transit record, asked of several hosts
+// under the transit topic and believed from none. The highest sequence
+// wins; a host that answers another station's record, another kind, or
+// a record not signed by the topic's owner gives nothing.
+func TestTransitRecord(t *testing.T) {
+	w := newWorld(t)
+	station := vtest.NewParty(t, 0x31, 106)
+	topic := vtest.NewNet(t, station, 1, 107)
+	for h, root := range vtest.Tracker(station, topic).Roots {
+		w.tracker.Roots[h] = root
+	}
+	ask := func(hosts ...string) (*vlook.Kept, []vlook.HostReport, error) {
+		return w.c.TransitRecord(context.Background(), vlook.TransitRequest{Topic: topic.ID, OwnerProof: topic.Proof, Station: station.ID, Hosts: hosts})
+	}
+	old := serve(t, one(station.Carry(t, vtest.Transit(topic.ID, station.ID, 1, vtest.Later))))
+	newer := serve(t, one(station.Carry(t, vtest.Transit(topic.ID, station.ID, 2, vtest.Later))))
+	got, reps, err := ask(old, newer)
+	if err != nil || got == nil || got.Withdrawn || got.Held.Sequence != 2 || len(reps) != 2 {
+		t.Fatalf("two hosts: %+v %v", got, err)
+	}
+	if tr := got.Record.(*vrec.Transit); tr.Station != station.ID || tr.Topic != topic.ID {
+		t.Fatalf("the record: %+v", tr)
+	}
+	// Collect reads a transit topic as it reads a network.
+	v, err := w.c.Collect(context.Background(), vlook.Request{Network: topic.ID, OwnerProof: topic.Proof, Hosts: []string{newer}})
+	if err != nil || len(v.Transits()) != 1 || v.Transits()[0].Sequence != 2 {
+		t.Fatalf("collect: %v", err)
+	}
+	for name, c := range map[string]struct {
+		proof  []byte
+		reason string
+	}{
+		"another station's record": {w.gw.Carry(t, vtest.Transit(topic.ID, w.gw.ID, 9, vtest.Later)), "other_record"},
+		"a grant":                  {station.Carry(t, vtest.Grant(topic.ID, w.gw.ID, "2001:db8:b::/48", 64, 9, vtest.Later)), vrec.ReasonKind},
+		"another topic":            {station.Carry(t, vtest.Transit(w.net.ID, station.ID, 9, vtest.Later)), "other_record"},
+	} {
+		got, reps, err := ask(serve(t, one(c.proof)))
+		if err != nil || got != nil || reps[0].Refused[c.reason] != 1 {
+			t.Errorf("%s: got %+v, reports %+v, %v", name, got, reps, err)
+		}
+	}
+	// The topic's owner is not the station the record names.
+	other := vtest.NewParty(t, 0x32, 108)
+	otherTopic := vtest.NewNet(t, other, 1, 109)
+	for h, root := range vtest.Tracker(other, otherTopic).Roots {
+		w.tracker.Roots[h] = root
+	}
+	got, reps, err = w.c.TransitRecord(context.Background(), vlook.TransitRequest{Topic: otherTopic.ID, OwnerProof: otherTopic.Proof, Station: station.ID,
+		Hosts: []string{serve(t, one(station.Carry(t, vtest.Transit(otherTopic.ID, station.ID, 1, vtest.Later))))}})
+	if err != nil || got != nil || reps[0].Refused[vrec.ReasonSigner] != 1 {
+		t.Fatalf("a station that does not own the topic: %+v %+v %v", got, reps, err)
+	}
+	gone, _, err := ask(old, serve(t, one(station.Carry(t, vtest.Transit(topic.ID, station.ID, 3, vtest.Past)))))
+	if err != nil || gone == nil || !gone.Withdrawn {
+		t.Fatalf("a withdrawal: %+v %v", gone, err)
+	}
+	if _, _, err := w.c.TransitRecord(context.Background(), vlook.TransitRequest{Topic: topic.ID, OwnerProof: w.net.Proof, Station: station.ID, Hosts: []string{old}}); vrec.Reason(err) != vrec.ReasonOwner {
+		t.Fatalf("another topic's proof: %v", err)
 	}
 }
