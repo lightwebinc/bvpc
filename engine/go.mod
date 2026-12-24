@@ -3,6 +3,7 @@ module github.com/lightwebinc/bvpc/engine
 go 1.27.4
 
 require (
+	github.com/bsv-blockchain/go-sdk v1.7.12
 	github.com/lightwebinc/bcommon v0.69.0
 	github.com/lightwebinc/bvpc v0.0.0
 	github.com/lightwebinc/overlay-engine v0.40.1
@@ -14,7 +15,6 @@ require (
 	github.com/RaduBerinde/btreemap v0.0.0-20250419174037-3d62b7205d54 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bsv-blockchain/go-overlay-services v1.3.12 // indirect
-	github.com/bsv-blockchain/go-sdk v1.7.12 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cockroachdb/crlib v0.0.0-20241112164430-1264a2edc35b // indirect
 	github.com/cockroachdb/errors v1.11.3 // indirect
@@ -23,6 +23,7 @@ require (
 	github.com/cockroachdb/redact v1.1.5 // indirect
 	github.com/cockroachdb/swiss v0.0.0-20260820225851-333444432258 // indirect
 	github.com/cockroachdb/tokenbucket v0.0.0-20230807174530-cc333fc44b06 // indirect
+	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/getsentry/sentry-go v0.27.0 // indirect
 	github.com/gogo/protobuf v1.3.2 // indirect
@@ -31,6 +32,14 @@ require (
 	github.com/klauspost/compress v1.20.4 // indirect
 	github.com/kr/pretty v0.3.1 // indirect
 	github.com/kr/text v0.2.0 // indirect
+	github.com/lightwebinc/bbox v0.14.0 // indirect
+	github.com/lightwebinc/bdns v0.18.1 // indirect
+	github.com/lightwebinc/bfinger v0.16.2 // indirect
+	github.com/lightwebinc/blogs v0.12.0 // indirect
+	github.com/lightwebinc/borg v0.17.0 // indirect
+	github.com/lightwebinc/bsecret v0.14.0 // indirect
+	github.com/lightwebinc/bstore v0.50.1 // indirect
+	github.com/lightwebinc/bweb v0.20.0 // indirect
 	github.com/lightwebinc/overlay-bridge v0.19.2 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/minio/minlz v1.0.1-0.20250507153514-87eb42fe8882 // indirect
@@ -48,6 +57,7 @@ require (
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/exp v0.0.0-20230626212559-97b1e661b5df // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect

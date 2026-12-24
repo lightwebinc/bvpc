@@ -4,6 +4,7 @@
 |---|---|---|
 | `grant.body.hex`, `grant-border.body.hex`, `route.body.hex`, `route-peering.body.hex`, `network.body.hex`, `peering.body.hex` | one record of each kind, unsigned | `tools/vectors/gen.py` |
 | `grant.hex`, `grant-border.hex`, `route.hex`, `route-peering.hex`, `network.hex`, `peering.hex` | the same records in signed envelopes (kinds 2, 2, 3, 3, 4, 5) | `tools/vectors/gen.py` |
+| `table.body.hex`, `table.hex` | a static file's table of the two grants and the route record by a grant, and the same table in a signed envelope (kind 1) | `tools/vectors/gen.py` |
 | `static-v1.hex` | a signed static file with three grants and three route records | bgateway, `internal/grants/testdata/static-v1.hex` at commit `41bbbd3`, copied unchanged |
 
 `tools/vectors/gen.py` shares no code with the package: it writes the CBOR,

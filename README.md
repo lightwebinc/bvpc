@@ -18,7 +18,8 @@ uses it.
 | Carrier check | The carrier a record travels in, and the whole check of one, the same at a host and at a gateway | `vrec` |
 | Overlay module | A topic manager for each control topic, the index of one record a name, and the lookup service `ls_bvpc` | `vmod` |
 | Lookup client | The four questions, and a client that asks several hosts and keeps the highest sequence of each name | `vlook` |
-| Engine mount | Registers the module in the Go overlay engine; a Go module of its own | `engine` |
+| Engine mount | Registers the module in the Go overlay engine, and the `bvpc-engine` host that carries it; a Go module of its own | `engine` |
+| Command | `bvpc`: create a network, grant, publish routes, peer, show, verify, export a static file and an assertion file | `cmd/bvpc`, `internal/vcli` |
 | Vectors | A second writer of every record and signature, in plain Python, that shares no code with the package | `tools/vectors`, `vrec/testdata` |
 
 The grant and the route record are byte for byte the ones inside
@@ -27,6 +28,7 @@ bgateway's static file.
 ## Use
 
 ```sh
+make build         # bin/bvpc and bin/bvpc-engine
 make test          # vet and tests
 make test-race
 make fuzz          # each fuzz target for 30 seconds
@@ -43,6 +45,9 @@ sets it.
   checks in order, sizes and vectors.
 - [docs/module.md](docs/module.md): the overlay module, the check of a
   carrier, the lookup's questions, the client, settings and metrics.
+
+- [docs/command.md](docs/command.md): the command, its homes and stamps,
+  every subcommand, the exports and the private overlay host.
 
 ## License
 

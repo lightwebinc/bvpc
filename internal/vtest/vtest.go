@@ -56,6 +56,12 @@ func proven(lock *script.Script, n int, height uint32) *transaction.Transaction 
 	return goldentest.Proven(tx, height)
 }
 
+// Sheet is a sheet of n stamps locked by lock, proven in a block of its own
+// at height: what a home that mints record stamps holds.
+func Sheet(lock *script.Script, n int, height uint32) *transaction.Transaction {
+	return proven(lock, n, height)
+}
+
 // NewParty makes the signer of a seed with a sheet of record stamps
 // proven at height. Each seed and each height is used once in a test.
 func NewParty(t testing.TB, seed byte, height uint32) *Party {

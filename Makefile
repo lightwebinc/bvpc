@@ -4,9 +4,14 @@ export GOWORK := off
 # How long each Fuzz target runs under `make fuzz`.
 FUZZTIME ?= 30s
 
-.PHONY: all test test-race vet lint fuzz vectors vectors-check sizes
+.PHONY: all build test test-race vet lint fuzz vectors vectors-check sizes bgw-verify
 
 all: vet test
+
+# The command and the private overlay host, into bin/.
+build:
+	$(GO) build -o bin/bvpc ./cmd/bvpc
+	cd engine && $(GO) build -o ../bin/bvpc-engine ./cmd/bvpc-engine
 
 test:
 	$(GO) test ./...
@@ -48,3 +53,8 @@ vectors-check:
 # The size of each record and signed envelope (docs/records.md quotes them).
 sizes:
 	$(GO) test -count=1 -run '^TestSizes$$' -v ./vrec
+
+# bgateway's own `bgw-site grants verify` on a static file this command
+# exports. BGATEWAY is a bgateway checkout.
+bgw-verify:
+	tools/bgw-verify.sh $(BGATEWAY)
