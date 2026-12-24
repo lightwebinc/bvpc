@@ -59,15 +59,26 @@ Steps 2 to 6 and 8 are `vrec.Check`, and steps 9 and 10 are
 `vrec.Authorized`. Every refusal is a `*vrec.Refusal` with its reason.
 `NotYet` marks a refusal that time or another record may lift:
 `unavailable`, `stamp_bump`, `stamp_stale`, `not_owner` when headers have
-not reached the proof, `no_authority` and `no_peering`.
+not reached the proof, and `no_authority` or `no_peering` when the grant
+or the peering record is not held.
 
 A carrier whose envelope does not parse names no identity, so the stamp
 cannot be checked. It is refused by the envelope's reason, `form` or
 `unknown_kind`.
 
-A route record whose grant, or whose peering records, are not held and
-live is taken and marked waiting (`vrec.Pending`). A route whose
-authority is held and does not cover it is refused.
+A route record is admitted only by what the owner signed. The holder
+looks for the gateway's grant in this network and, for a route by
+peering, this network's peering record for that peer as well.
+
+| The grant (and the peering record) | The route |
+|---|---|
+| held, live, and covering the route | admitted, in force |
+| held, expired or withdrawn | admitted, shown as waiting (`vrec.Pending`), decided again at each answer |
+| held, live, and not covering the route | refused for good (`no_authority`, `no_peering`) |
+| not held | not kept. Refused as not yet (`no_authority`, `no_peering`; HTTP 503), so the sender sends the same carrier again once its grant is on the host |
+
+So the names a host keeps for a network are bounded by what the owner
+signed: a key the owner never granted leaves nothing on the host.
 
 ## What the host keeps
 
@@ -75,26 +86,35 @@ authority is held and does not cover it is refused.
 |---|---|
 | One record a name | the index keeps, for each name, the record with the highest sequence it took, with its sequence and hash |
 | A lower sequence, or a different record under the held sequence | refused |
-| The same record on another carrier | changes nothing and uses no stamp |
-| A replaced record | its carrier is deleted from the host's storage when the storage can delete |
+| The same record on another carrier | changes nothing and uses no stamp, unless the host no longer holds the record's carrier: then the new carrier is stored |
+| The same carrier again | admitted again and changes nothing (`kind="held"`, `decision="same"`) |
+| A carrier of another network | refused by the index as well as by the check (`other_network`) |
+| A replaced or refused record | its carrier is deleted from the host's storage |
 | A withdrawal (a higher sequence that has already expired) | the name keeps its sequence; the record is in no answer but the answer to changes |
 | An expired record | leaves every answer; its name keeps its sequence |
-| A stamp | used once at a host. It is recorded as used only when the whole check has passed, so a carrier refused for now can be sent again |
+| A sweep, at start and every hour | a record that expired, or was taken as a withdrawal, more than 24 hours ago (`vmod.KeepExpired`) is dropped and its carrier deleted from storage. The name stays as a floor: its sequence and hash, and no record |
+| A stamp | used once at a host. While a carrier is checked its stamp is reserved in memory. It is written as used only after the host has stored the carrier, and storing the same carrier twice changes nothing. So a crash between the two leaves a carrier that can be sent again, never a good carrier refused as `stamp_replay` |
 | A restart | the index is rebuilt from the journal; a carrier the host's storage holds and the journal lacks is indexed again |
 
-The state directory holds two files, both only ever appended to:
+The state directory holds two files:
 
 | File | Holds |
 |---|---|
-| `bvpc-v1.jsonl` | the journal: a first line with the host identifier, then one line a change (the mark, the carrier's txid, the envelope), synced line by line |
-| `bvpc-stamps.log` | the record of stamps used (bcommon `postage` log) |
+| `bvpc-v1.jsonl` | the journal: a first line with the host identifier, then one line a change (the mark, the carrier's txid, the envelope), synced line by line. It is written again with one line a name (the record in force, or the floor) at start and when it holds more than two lines a name and 1,024 (`vmod.CompactSlack`) |
+| `bvpc-stamps.log` | the record of stamps used (bcommon `postage` log), only ever appended to |
+
+What still grows: one floor for every name the host ever kept, which is at
+most what the owner signed, and one line for every stamp used. Records,
+carriers and journal lines of replaced and expired records do not.
 
 A last journal line cut short by a crash is cut off at start. Any other
 line that does not parse stops the start.
 
-The owner of a network is proven from headers when the first record
-arrives, from the ownership proof the host's settings name, and kept for
-the life of the process.
+The owner of a network is proven from headers at mount, from the
+ownership proof the host's settings name, within 5 seconds, and kept for
+the life of the process. A proof that fails is logged, and proven again
+when the next record arrives. Admissions to one network run one at a time;
+networks do not wait for each other.
 
 ## The lookup
 
@@ -103,9 +123,9 @@ the life of the process.
 | `q` | Answer | Members |
 |---|---|---|
 | `network` | the network record in force | `network` |
-| `records` | every record in force | `network`, `after`, `host`, `limit` |
-| `gateway` | the grant and the route records in force for one gateway key | `network`, `gateway`, `after`, `host`, `limit` |
-| `changes` | the records marked after a mark, withdrawals included | `network`, `after`, `host`, `limit` |
+| `records` | every record in force | `network`, `after`, `host`, `cursor`, `limit` |
+| `gateway` | the grant and the route records in force for one gateway key | `network`, `gateway`, `after`, `host`, `cursor`, `limit` |
+| `changes` | the records marked after a mark, withdrawals included | `network`, `after`, `host`, `cursor`, `limit` |
 
 `network` is a TopicID as 64 lowercase hex characters and `gateway` a key
 as 66. An unknown member, an unknown question and a network the host does
@@ -118,16 +138,25 @@ Atomic BEEF, and a context:
 |---|---|
 | `mark` | the host's count of changes when it took this record |
 | `host` | the identifier of the state the mark was counted in |
-| `waiting` | a route record whose authority the host does not hold. A hint: the asker decides for itself |
+| `waiting` | a route record whose grant or peering record the host holds and is not live. A hint: the asker decides for itself |
 | `withdrawn` | a record that withdrew its name (`changes` only) |
 | `more` | on the last output: the answer was cut at a bound |
+| `next` | on the last output: the cursor to ask again with |
 
-Outputs come in mark order. One answer holds at most `limit` records
-(256 when not given, 1,024 at most) and at most 4 MiB of BEEF, and at
-least one record. To page, ask again with `after` set to the last mark and
-`host` to its identifier. A host that is sent another identifier than its
-own answers from the beginning, so a host that lost its state is read
-again in full.
+Outputs come in four classes, each in mark order: the network record,
+grants and peering records; then routes in force; then waiting routes;
+then withdrawals. So an asker holds a route's authority before the route.
+A question reads only its own network's lists, and `limit` applies before
+anything is sorted.
+
+One answer holds at most `limit` records (256 when not given, 1,024 at
+most) and at most 4 MiB of BEEF, and at least one record. To page, ask
+again with `cursor` set to the last `next` and `host` to its identifier.
+`after` holds through every page. A host that is sent another identifier
+than its own answers from the beginning, so a host that lost its state is
+read again in full. A route that starts or stops waiting between two pages
+may be answered twice or left out of that read; the next read of changes
+gives it.
 
 Every question is free. The terms route is mounted with every class free,
 so a host can price a class later on the same interface.
@@ -138,19 +167,44 @@ so a host can price a class later on the same interface.
 
 | Call | What it does |
 |---|---|
-| `Ask` | one host, one question, one answer, unchecked |
-| `All` | one host, one question, every page |
+| `Ask` | one host, one question, one answer, unchecked but bounded |
+| `Pages` | one host, one question, each page handed over as it arrives |
+| `All` | one host, one question, every page in one list |
 | `Collect` | every host named, all the records of one network, checked |
+
+The client reads no answer past `vlook.MaxBody` (about 17.5 MiB, the
+widest form of a 4 MiB answer) and refuses an answer with more records
+than the limit, a proof over `vrec.MaxProof`, or more than 4 MiB of
+proofs. It asks one host at most 64 pages a question (`Client.MaxPages`).
+A host that fails after its first page, breaks a bound or goes past the
+page bound gives an incomplete answer (`vlook.ErrIncomplete`): what was
+checked before that is kept, and `Collect` reports the host as incomplete
+(`HostReport.Incomplete`) and goes on with the other hosts. An incomplete
+host's last mark is not to be used for a later read.
 
 `Collect` proves the owner from the caller's ownership proof, asks each
 host for the changes from the beginning, and runs `vrec.CheckCarrier` on
-every carrier against the caller's own headers. For each name it keeps the
+every carrier of a page as the page arrives, against the caller's own
+headers. A route that arrives before its grant is checked again when
+every host has answered. For each name it keeps the
 highest sequence any host gave. A withdrawal one host holds withdraws the
 name even when another host still serves the older record. A host that
 does not answer is reported and skipped; no host answering is an error.
 Routes are judged against the grants and peering records of the finished
 view (`View.Routes` gives the ones a gateway may use). The caller's own
 sequences (`Request.Held`) refuse a record that was rolled back.
+
+Two different records under one name and one sequence can only come from
+their signer, which signed both, and a host keeps the first it took. So
+two hosts may answer differently. The client keeps the one it saw first
+and reports the other in `View.Conflicts`, with the host that gave it.
+
+The client keeps no record of stamps used. It checks that each carrier
+spends a real stamp of its signer, not that the stamp was used once. So a
+signer can put one stamp under different carriers at different hosts, and
+a client accepts each. A stamp bounds what one host stores, and every
+host enforces that; it does not bound what a client is given across
+hosts. The page and byte bounds do.
 
 ## Settings
 
@@ -171,10 +225,10 @@ that no configured network is carried under stops the start.
 | Metric | Labels | Counts |
 |---|---|---|
 | `bvpc_refused_total` | `reason` | carriers refused, one series a reason, each preset at zero |
-| `bvpc_admitted_total` | `kind`, `decision` | carriers that passed: `take`, `same`, `withdraw` |
-| `bvpc_dropped_total` | `why` | carriers that left storage: `replaced`, `refused`, `evicted` |
+| `bvpc_admitted_total` | `kind`, `decision` | carriers that passed: `take`, `same`, `withdraw`; `kind="held"` is a carrier the host already holds |
+| `bvpc_dropped_total` | `why` | carriers that left storage: `replaced`, `refused`, `evicted`, `expired` |
 | `bvpc_journal_lines_total` | | journal lines written |
-| `bvpc_networks`, `bvpc_names`, `bvpc_records` | | networks carried, names kept, records in force |
+| `bvpc_networks`, `bvpc_names`, `bvpc_stored`, `bvpc_records` | | networks carried, names kept (floors included), records stored, records in force |
 
 ## Tests
 
@@ -185,5 +239,5 @@ make test-race
 
 `engine/engine_test.go` runs the module in the whole overlay host
 (overlay-engine `pkg/hosttest`): submit, look up, restart, look up again,
-each bad record under its own counter, a waiting route, and two hosts
-asked by one client.
+each bad record under its own counter, a route sent before its grant,
+and two hosts asked by one client.

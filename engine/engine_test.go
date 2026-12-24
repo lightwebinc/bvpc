@@ -107,15 +107,19 @@ func submit(t *testing.T, h *hosttest.Host, f *fixture, proof []byte) {
 }
 
 // refused submits and wants the host to refuse under one reason, counted
-// once in the host's metrics.
-func refused(t *testing.T, h *hosttest.Host, f *fixture, name string, proof []byte, reason string, status int) {
+// in the host's metrics (once, or counts[0] times).
+func refused(t *testing.T, h *hosttest.Host, f *fixture, name string, proof []byte, reason string, status int, counts ...int) {
 	t.Helper()
 	got, body := h.Submit(vrec.CarryName(f.net.ID), proof)
 	if got != status || !strings.Contains(body, reason) {
 		t.Fatalf("%s: %d %s, want %d by %s", name, got, body, status, reason)
 	}
+	count := 1
+	if len(counts) > 0 {
+		count = counts[0]
+	}
 	_, metrics := h.Get("/metrics")
-	if want := fmt.Sprintf(`bvpc_refused_total{reason=%q} 1`, reason); !strings.Contains(metrics, want) {
+	if want := fmt.Sprintf(`bvpc_refused_total{reason=%q} %d`, reason, count); !strings.Contains(metrics, want) {
 		t.Fatalf("%s: the metrics lack %s", name, want)
 	}
 }
@@ -128,14 +132,18 @@ func TestHost(t *testing.T) {
 	h := f.host(t)
 
 	submit(t, h, f, f.owner.Carry(t, vtest.NetworkRecord(f.net, 1, f.later)))
-	// The route arrives before its grant: kept, and waiting.
-	submit(t, h, f, f.gw.Carry(t, f.route("2001:db8:a:1::/64", 2, f.later)))
-	if got := f.ask(t, h, vlook.QGateway, fmt.Sprintf(`,"gateway":%q`, hex.EncodeToString(f.gw.ID[:]))); len(got) != 1 || !got[0].ctx.Waiting {
-		t.Fatalf("a route with no grant: %+v, want one record, waiting", got)
+	// The route arrives before its grant: not yet, and nothing is kept.
+	route := f.gw.Carry(t, f.route("2001:db8:a:1::/64", 2, f.later))
+	gq := fmt.Sprintf(`,"gateway":%q`, hex.EncodeToString(f.gw.ID[:]))
+	refused(t, h, f, "a route before its grant", route, vrec.ReasonAuthority, 503)
+	if got := f.ask(t, h, vlook.QGateway, gq); len(got) != 0 {
+		t.Fatalf("a route with no grant was kept: %+v", got)
 	}
+	// With the grant on the host, the same carrier is admitted.
 	submit(t, h, f, f.owner.Carry(t, f.grant("2001:db8:a::/48", 2, f.later)))
-	if got := f.ask(t, h, vlook.QGateway, fmt.Sprintf(`,"gateway":%q`, hex.EncodeToString(f.gw.ID[:]))); len(got) != 2 || got[0].ctx.Waiting || got[1].ctx.Waiting {
-		t.Fatalf("with its grant held: %+v, want two records, none waiting", got)
+	submit(t, h, f, route)
+	if got := f.ask(t, h, vlook.QGateway, gq); len(got) != 2 || got[0].rec.Kind() != vrec.KindGrant || got[0].ctx.Waiting || got[1].ctx.Waiting {
+		t.Fatalf("with its grant held: %+v, want the grant and then the route, none waiting", got)
 	}
 
 	// Each bad record under its own counter.
@@ -145,7 +153,7 @@ func TestHost(t *testing.T) {
 	refused(t, h, f, "a wrong signer", f.stranger.Carry(t, f.grant("2001:db8:a::/48", 3, f.later)), vrec.ReasonSigner, 400)
 	refused(t, h, f, "a lower sequence", f.owner.Carry(t, f.grant("2001:db8:a::/48", 1, f.later)), vrec.ReasonSequence, 400)
 	refused(t, h, f, "a different record under one sequence", f.owner.Carry(t, f.grant("2001:db8:a::/48", 2, f.later+1)), vrec.ReasonDifferent, 400)
-	refused(t, h, f, "a route outside its grant", f.gw.Carry(t, f.route("2001:db8:b:1::/64", 3, f.later)), vrec.ReasonAuthority, 503)
+	refused(t, h, f, "a route outside its grant", f.gw.Carry(t, f.route("2001:db8:b:1::/64", 3, f.later)), vrec.ReasonAuthority, 400, 2)
 
 	before := f.ask(t, h, vlook.QRecords, "")
 	if len(before) != 3 {
