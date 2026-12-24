@@ -433,25 +433,25 @@ func (x *Index) Counts(now time.Time) (names, inForce int) {
 }
 
 // State is what a check of a record of network reads from the index at
-// now: the sequences held, the network's grants, its peering records and
-// those of other networks the host carries that name it. Authorized reads
-// only the live ones.
+// now: the sequences held, and the grant and the peering record under each
+// name that was not withdrawn (the network's own, and those of other
+// networks the host carries that name it).
 func (x *Index) State(network [32]byte, owner [33]byte, now time.Time) *vrec.State {
-	s := &vrec.State{Network: network, Owner: owner, Now: now, Held: x.Held}
+	s := &vrec.State{Network: network, Owner: owner, Now: now, Held: x.Held, Grants: map[vrec.Name]*vrec.Grant{}, Peerings: map[vrec.Name]*vrec.Peering{}}
 	x.mu.RLock()
 	defer x.mu.RUnlock()
 	for n, e := range x.names {
-		if !e.inForce(now) {
+		if e.withdrawn || e.dropped {
 			continue
 		}
 		switch r := e.record.(type) {
 		case *vrec.Grant:
 			if n.Network == network {
-				s.Grants = append(s.Grants, r)
+				s.Grants[n] = r
 			}
 		case *vrec.Peering:
 			if n.Network == network || r.Peer == network {
-				s.Peerings = append(s.Peerings, r)
+				s.Peerings[n] = r
 			}
 		}
 	}
@@ -460,17 +460,20 @@ func (x *Index) State(network [32]byte, owner [33]byte, now time.Time) *vrec.Sta
 
 // Waiting reports whether a route record's authority is not held at now.
 func (x *Index) Waiting(r *vrec.Route, now time.Time) bool {
-	s := &vrec.State{Network: r.Network, Now: now}
-	if g, ok := x.Get(vrec.Name{Network: r.Network, Kind: vrec.KindGrant, Subject: r.Gateway}, now); ok {
-		s.Grants = []*vrec.Grant{g.Record.(*vrec.Grant)}
+	s := &vrec.State{Network: r.Network, Now: now, Grants: map[vrec.Name]*vrec.Grant{}, Peerings: map[vrec.Name]*vrec.Peering{}}
+	x.mu.RLock()
+	gn := vrec.Name{Network: r.Network, Kind: vrec.KindGrant, Subject: r.Gateway}
+	if e := x.names[gn]; e != nil && !e.withdrawn && !e.dropped {
+		s.Grants[gn] = e.record.(*vrec.Grant)
 	}
 	if n, err := vrec.NameOf(r); err == nil && n.Authority == vrec.EvidencePeering {
 		for _, pn := range []vrec.Name{{Network: r.Network, Kind: vrec.KindPeering, Peer: n.Peer}, {Network: n.Peer, Kind: vrec.KindPeering, Peer: r.Network}} {
-			if p, ok := x.Get(pn, now); ok {
-				s.Peerings = append(s.Peerings, p.Record.(*vrec.Peering))
+			if e := x.names[pn]; e != nil && !e.withdrawn && !e.dropped {
+				s.Peerings[pn] = e.record.(*vrec.Peering)
 			}
 		}
 	}
+	x.mu.RUnlock()
 	return vrec.Authorized(r, s) != nil
 }
 

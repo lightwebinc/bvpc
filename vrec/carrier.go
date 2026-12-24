@@ -231,34 +231,36 @@ type Carried struct {
 }
 
 // Pending reports whether the records that would give a route its
-// authority are not held: no live grant to its gateway, or one of the two
-// peering records missing. A route that is pending is kept and waits; one
-// that is not and fails Authorized is refused.
+// authority are not all held and live: the gateway's grant and, for a route
+// by peering, the two peering records. A route that is pending is kept and
+// waits; one that is not and fails Authorized is refused.
 func Pending(r *Route, s *State) bool {
 	name, err := NameOf(r)
 	if err != nil {
 		return false
 	}
-	switch name.Authority {
-	case EvidenceGrant:
-		for _, g := range s.Grants {
-			if g != nil && g.Network == s.Network && g.Member == r.Gateway && Live(g, s.Now) {
-				return false
-			}
-		}
+	if g := s.grant(r.Gateway); g == nil || !Live(g, s.Now) {
 		return true
-	case EvidencePeering:
-		var ours, theirs bool
-		for _, p := range s.Peerings {
-			if p == nil || !Live(p, s.Now) {
-				continue
-			}
-			ours = ours || (p.Network == s.Network && p.Peer == name.Peer)
-			theirs = theirs || (p.Network == name.Peer && p.Peer == s.Network)
+	}
+	if name.Authority != EvidencePeering {
+		return false
+	}
+	for _, p := range []*Peering{s.peering(s.Network, name.Peer), s.peering(name.Peer, s.Network)} {
+		if p == nil || !Live(p, s.Now) {
+			return true
 		}
-		return !ours || !theirs
 	}
 	return false
+}
+
+// Peek reads the envelope a stamp proof's carrier holds, with nothing
+// checked: enough to sort records before CheckCarrier judges them.
+func Peek(proof []byte) (*Envelope, error) {
+	env := payloadOf(proof, MaxProof)
+	if env == nil {
+		return nil, fmt.Errorf("%w: the proof holds no carrier", ErrField)
+	}
+	return Parse(env)
 }
 
 // payloadOf reads the payload a stamp proof's carrier holds, unjudged.
@@ -294,6 +296,9 @@ func payloadOf(proof []byte, bound int) []byte {
 func CheckCarrier(ctx context.Context, v *postage.Verifier, proof []byte, s *State) (*Carried, error) {
 	if v == nil || s == nil {
 		return nil, fmt.Errorf("%w: no verifier or no state", ErrField)
+	}
+	if err := s.clock(); err != nil {
+		return nil, err
 	}
 	stamp, code, why := v.Check(ctx, proof, Profile())
 	if code != verify.Verified {

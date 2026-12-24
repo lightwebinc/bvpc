@@ -340,10 +340,13 @@ func (c *Client) Collect(ctx context.Context, r Request) (*View, error) {
 		}
 		answered++
 		rep.Records, rep.Mark, rep.Host = len(items), last.Mark, last.Host
+		// Owner records first: a route by peering is read only once this
+		// network's peering record for its peer is held. Whether a route
+		// has its authority is judged when every host has answered.
+		sort.SliceStable(items, func(i, j int) bool { return !isRoute(items[i].Proof) && isRoute(items[j].Proof) })
 		for _, it := range items {
-			// Routes are judged against the grants once every host has
-			// answered: here a route with no grant yet only waits.
-			got, err := vrec.CheckCarrier(ctx, ver, it.Proof, &vrec.State{Network: r.Network, Owner: v.Owner, Now: now, Held: held})
+			st := &vrec.State{Network: r.Network, Owner: v.Owner, Now: now, Held: held, Peerings: v.peerings(nil)}
+			got, err := vrec.CheckCarrier(ctx, ver, it.Proof, st)
 			if err != nil {
 				reason := vrec.Reason(err)
 				if reason == "" {
@@ -374,10 +377,37 @@ func (c *Client) Collect(ctx context.Context, r Request) (*View, error) {
 	return v, nil
 }
 
+func isRoute(proof []byte) bool {
+	e, err := vrec.Peek(proof)
+	return err == nil && e.Kind == vrec.KindRoute
+}
+
+// peerings are the view's own peering records that were not withdrawn,
+// and the given ones of other networks, by name.
+func (v *View) peerings(others []*vrec.Peering) map[vrec.Name]*vrec.Peering {
+	out := map[vrec.Name]*vrec.Peering{}
+	for _, p := range others {
+		if n, err := vrec.NameOf(p); err == nil && p.Peer == v.Network {
+			out[n] = p
+		}
+	}
+	for n, k := range v.Names {
+		if p, ok := k.Record.(*vrec.Peering); ok && !k.Withdrawn {
+			out[n] = p
+		}
+	}
+	return out
+}
+
 // authorize marks each route as waiting or not against the grants and the
 // peering records of the finished view.
-func (v *View) authorize(peerings []*vrec.Peering) {
-	s := &vrec.State{Network: v.Network, Owner: v.Owner, Now: v.At, Grants: v.Grants(), Peerings: append(v.Peerings(), peerings...)}
+func (v *View) authorize(others []*vrec.Peering) {
+	s := &vrec.State{Network: v.Network, Owner: v.Owner, Now: v.At, Grants: map[vrec.Name]*vrec.Grant{}, Peerings: v.peerings(others)}
+	for n, k := range v.Names {
+		if g, ok := k.Record.(*vrec.Grant); ok && !k.Withdrawn {
+			s.Grants[n] = g
+		}
+	}
 	for _, k := range v.Names {
 		if rt, ok := k.Record.(*vrec.Route); ok && !k.Withdrawn {
 			k.Waiting = vrec.Authorized(rt, s) != nil
