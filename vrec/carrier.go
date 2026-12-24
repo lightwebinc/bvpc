@@ -284,24 +284,49 @@ func Peek(proof []byte) (*Envelope, error) {
 	return Parse(env)
 }
 
+// unheld refuses for now a route record whose authority the holder has
+// never held: no grant from the owner to the route's gateway under s.Held
+// and, for a route by peering, no peering record of this network for the
+// peer. It reads nothing but s.Held.
+func unheld(s *State, rt *Route) *Refusal {
+	reason, sentinel := ReasonAuthority, ErrAuthority
+	name, err := NameOf(rt)
+	if err != nil {
+		return nil // Check refuses it by its form.
+	}
+	if name.Authority == EvidencePeering {
+		reason, sentinel = ReasonPeering, ErrPeering
+	}
+	if s.Held == nil || s.Held(Name{Network: s.Network, Kind: KindGrant, Subject: rt.Gateway}) == nil {
+		return &Refusal{Reason: reason, NotYet: true, Err: fmt.Errorf("%w: no grant to %x has been held", sentinel, rt.Gateway[:8])}
+	}
+	if name.Authority == EvidencePeering && s.Held(Name{Network: s.Network, Kind: KindPeering, Peer: name.Peer}) == nil {
+		return &Refusal{Reason: reason, NotYet: true, Err: fmt.Errorf("%w: no peering record for %x has been held", sentinel, name.Peer[:8])}
+	}
+	return nil
+}
+
 // CheckCarrier is the whole check of one record as it travels, the same
 // at an overlay host and at a gateway, in this order:
 //
-//  1. the stamp proof parses within bounds and passes on its sheet, by v
+//  1. a route record of this network whose authority the holder has never
+//     held (s.Held has nothing under the grant's name or, for a route by
+//     peering, the peering record's) is refused for now, before its stamp
+//     or any header is looked at: a route of a key the owner never named
+//     costs the holder one decode and one lookup, and the holder keeps
+//     nothing of it, whatever its sequence or expiry;
+//  2. the stamp proof parses within bounds and passes on its sheet, by v
 //     (bcommon postage: mined, signed, and under v's policy);
-//  2. the checks of Check on the envelope the carrier holds, with the
+//  3. the checks of Check on the envelope the carrier holds, with the
 //     stamp's identity as s.Stamp: form, kind, signer, signature, the
 //     record's form and network, who may sign it (s.Owner is the owner
 //     ProveOwner proved), and the sequence against s.Held;
-//  3. for a route record that is taken, its authority. The holder has
-//     never held a grant from the owner to the route's gateway (s.Held
-//     has nothing under the grant's name): refused for now, so a holder
-//     keeps no route record of a key the owner never named (Check has
-//     already refused a route by peering whose peer the owner has no
-//     record for). Authorized passes: the route is in force. The grant, or
-//     a peering record, is held and not live, or the peer's record has not
-//     come (Pending): the route is taken and marked Waiting. The records
-//     are held and live and do not cover the route: refused.
+//  4. for a route record that is live, whatever the decision, its
+//     authority (one that has expired is a withdrawal). Authorized
+//     passes: the route is in force. The grant, or a peering record, is
+//     held and not live, or the peer's record has not come (Pending): the
+//     route is taken and marked Waiting. The records are held and live
+//     and do not cover the route: refused.
 //
 // Every refusal is a *Refusal. s.Stamp is set by this function.
 func CheckCarrier(ctx context.Context, v *postage.Verifier, proof []byte, s *State) (*Carried, error) {
@@ -310,6 +335,17 @@ func CheckCarrier(ctx context.Context, v *postage.Verifier, proof []byte, s *Sta
 	}
 	if err := s.clock(); err != nil {
 		return nil, err
+	}
+	if _, env, err := Carrier(proof); err == nil {
+		if e, err := Parse(env); err == nil && e.Kind == KindRoute {
+			if r, err := e.Record(); err == nil {
+				if rt, ok := r.(*Route); ok && rt.Network == s.Network {
+					if ref := unheld(s, rt); ref != nil {
+						return nil, ref
+					}
+				}
+			}
+		}
 	}
 	stamp, code, why := v.Check(ctx, proof, Profile())
 	if code != verify.Verified {
@@ -334,19 +370,15 @@ func CheckCarrier(ctx context.Context, v *postage.Verifier, proof []byte, s *Sta
 		return nil, r
 	}
 	out := &Carried{Checked: c, Stamp: stamp}
-	if rt, ok := c.Record.(*Route); ok && c.Decision == Take {
-		if st.Held == nil || st.Held(Name{Network: st.Network, Kind: KindGrant, Subject: rt.Gateway}) == nil {
-			reason, sentinel := ReasonAuthority, ErrAuthority
-			if c.Name.Authority == EvidencePeering {
-				reason, sentinel = ReasonPeering, ErrPeering
+	if rt, ok := c.Record.(*Route); ok {
+		// Step 1 found its grant held. A withdrawal has expired and claims no authority.
+		if Live(rt, st.Now) {
+			if err := Authorized(rt, &st); err != nil {
+				if !Pending(rt, &st) {
+					return nil, refuseRecord(err, stamp.Payload)
+				}
+				out.Waiting = true
 			}
-			return nil, &Refusal{Reason: reason, NotYet: true, Err: fmt.Errorf("%w: no grant to %x has been held", sentinel, rt.Gateway[:8])}
-		}
-		if err := Authorized(rt, &st); err != nil {
-			if !Pending(rt, &st) {
-				return nil, refuseRecord(err, stamp.Payload)
-			}
-			out.Waiting = true
 		}
 	}
 	return out, nil
