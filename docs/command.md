@@ -316,6 +316,9 @@ next export.
 Use one file, and one cache endpoint, for each network: an assertion
 validates any route that matches it, in whatever table the route sits.
 
+[stock-routers.md](stock-routers.md) describes the cache and the router
+that read this file.
+
 ## bvpc-engine
 
 `engine/cmd/bvpc-engine` is the Go overlay host with the engine's standard
@@ -336,3 +339,4 @@ BVPC_NETWORKS=tm_pt_<sheet txid>_1=/etc/bvpc/net.proof BVPC_STATE_DIR=/var/lib/b
 | `vlook` (`live_test.go`) | a view gives out no grant past its expiry and no route that waits |
 | `vrec` (`table_test.go`) | the table writer against the Python generator's table, and against bgateway's own static file vector, byte for byte |
 | `engine` (`TestCommand`) | two overlay hosts and the command alone: create a network, grant two gateways, publish two routes, show, verify, export, withdraw, show again. `TestRouteBeforeGrant`: a host without the grant defers a route, and takes it once `submit` brings the grant |
+| `engine` (`TestRouters`, only with `BVPC_ROUTERS=1`) | the stock router rig of [stock-routers.md](stock-routers.md): FRR and StayRTR in network namespaces, fed from `export assertions` |

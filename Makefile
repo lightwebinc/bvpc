@@ -4,7 +4,7 @@ export GOWORK := off
 # How long each Fuzz target runs under `make fuzz`.
 FUZZTIME ?= 30s
 
-.PHONY: all build test test-race vet lint fuzz vectors vectors-check sizes bgw-verify
+.PHONY: all build test test-race vet lint fuzz vectors vectors-check sizes bgw-verify routers
 
 all: vet test
 
@@ -58,3 +58,9 @@ sizes:
 # exports. BGATEWAY is a bgateway checkout.
 bgw-verify:
 	tools/bgw-verify.sh $(BGATEWAY)
+
+# The stock router rig: FRR and StayRTR in network namespaces, fed from
+# `bvpc export assertions` (docs/stock-routers.md). It is not part of
+# `make test`. DIR, when given, is an empty directory that keeps the run.
+routers:
+	test/routers/run.sh $(DIR)
