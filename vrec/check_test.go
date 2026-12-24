@@ -236,7 +236,7 @@ func TestSupersedes(t *testing.T) {
 			t.Fatalf("case %d: %v, %v", i, got, err)
 		}
 	}
-	if !Expired(1, time.Unix(-5, 0)) == false {
+	if Expired(1, time.Unix(-5, 0)) {
 		t.Fatal("a clock before 1970 expires a record")
 	}
 }
