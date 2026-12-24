@@ -75,7 +75,13 @@ peering, this network's peering record for that peer as well.
 | held, live, and covering the route | admitted, in force |
 | held, expired or withdrawn | admitted, shown as waiting (`vrec.Pending`), decided again at each answer |
 | held, live, and not covering the route | refused for good (`no_authority`, `no_peering`) |
-| not held | not kept. Refused as not yet (`no_authority`, `no_peering`; HTTP 503), so the sender sends the same carrier again once its grant is on the host |
+| not held | not kept, whatever the route's sequence or expiry. Refused as not yet (`no_authority`, `no_peering`; HTTP 503), so the sender sends the same carrier again once its grant is on the host |
+
+The last row is decided first, before the stamp or any header is looked
+at: a route of a key the owner never named costs the holder one decode and
+one lookup. A route that has expired is a withdrawal and needs only its
+grant held. The record already held for a name, sent again after the host
+dropped its carrier, passes the same check as a new route.
 
 So the names a host keeps for a network are bounded by what the owner
 signed: a key the owner never granted leaves nothing on the host.
@@ -93,7 +99,7 @@ signed: a key the owner never granted leaves nothing on the host.
 | A withdrawal (a higher sequence that has already expired) | the name keeps its sequence; the record is in no answer but the answer to changes |
 | An expired record | leaves every answer; its name keeps its sequence |
 | A sweep, at start and every hour | a record that expired, or was taken as a withdrawal, more than 24 hours ago (`vmod.KeepExpired`) is dropped and its carrier deleted from storage. The name stays as a floor: its sequence and hash, and no record |
-| A stamp | used once at a host. While a carrier is checked its stamp is reserved in memory. It is written as used only after the host has stored the carrier, and storing the same carrier twice changes nothing. So a crash between the two leaves a carrier that can be sent again, never a good carrier refused as `stamp_replay` |
+| A stamp | used once at a host. While a carrier is checked its stamp is reserved in memory for that carrier, and a submission gives up only a reservation it made itself. The reservation ends when the carrier is stored, when the index refuses it, or after one minute (`vmod.ReserveFor`) if the host never stores it; a carrier stored after another took its stamp is left out. It is written as used only after the host has stored the carrier, and storing the same carrier twice changes nothing. So a crash between the two leaves a carrier that can be sent again, never a good carrier refused as `stamp_replay` |
 | A restart | the index is rebuilt from the journal; a carrier the host's storage holds and the journal lacks is indexed again |
 
 The state directory holds two files:
@@ -142,6 +148,7 @@ Atomic BEEF, and a context:
 | `withdrawn` | a record that withdrew its name (`changes` only) |
 | `more` | on the last output: the answer was cut at a bound |
 | `next` | on the last output: the cursor to ask again with |
+| `top` | on the last output: the host's mark when the read began |
 
 Outputs come in four classes, each in mark order: the network record,
 grants and peering records; then routes in force; then waiting routes;
@@ -155,8 +162,12 @@ again with `cursor` set to the last `next` and `host` to its identifier.
 `after` holds through every page. A host that is sent another identifier
 than its own answers from the beginning, so a host that lost its state is
 read again in full. A route that starts or stops waiting between two pages
-may be answered twice or left out of that read; the next read of changes
-gives it.
+may be answered twice or left out of that read.
+
+A read answers nothing marked after its `top`, on any page. So a record
+that arrives or changes while a read is paged is left out of it, and
+`changes` with `after` set to `top` gives it. The client reads on from
+`top`, not from the highest mark it was answered.
 
 Every question is free. The terms route is mounted with every class free,
 so a host can price a class later on the same interface.
