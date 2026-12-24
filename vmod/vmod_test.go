@@ -267,6 +267,12 @@ func TestRefusals(t *testing.T) {
 	r.refused("route outside its grant", r.gw.Carry(t, r.route("2001:db8:b:1::/64", 1, vtest.Later)), vrec.ReasonAuthority, true)
 	r.refused("route longer than the grant allows", r.gw.Carry(t, r.route("2001:db8:a:1:2::/80", 1, vtest.Later)), vrec.ReasonAuthority, true)
 
+	// A route by peering with a peer the owner has named no record for.
+	peer := [32]byte{7}
+	byPeering := r.route("2001:db8:c:1::/64", 1, vtest.Later)
+	byPeering.Authority = []vrec.Authority{{Kind: vrec.EvidencePeering, Evidence: peer[:]}}
+	r.refused("route by a peering nobody made", r.gw.Carry(t, byPeering), vrec.ReasonPeering, true)
+
 	// The same record on another carrier changes nothing and uses no
 	// stamp.
 	before := len(r.seen.m)

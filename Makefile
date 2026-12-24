@@ -10,15 +10,19 @@ all: vet test
 
 test:
 	$(GO) test ./...
+	cd engine && $(GO) test ./...
 
 test-race:
 	$(GO) test -race ./...
+	cd engine && $(GO) test -race ./...
 
 vet:
 	$(GO) vet ./...
+	cd engine && $(GO) vet ./...
 
 lint:
 	golangci-lint run
+	cd engine && golangci-lint run
 
 # Every Fuzz target in the module, one at a time (go test -fuzz takes one
 # target per package run), each for FUZZTIME. Targets are found by name, so a
