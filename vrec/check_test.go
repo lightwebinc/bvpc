@@ -38,6 +38,16 @@ func rawEnvelope(t testing.TB, seed byte, kind uint8, body []byte) []byte {
 		{Key: uint64(3), Val: id[:]}, {Key: uint64(4), Val: res.Signature.Serialize()}})
 }
 
+// unchecked signs a record without the checks Sign makes on its form.
+func unchecked(t testing.TB, seed byte, r Record) []byte {
+	t.Helper()
+	body, err := r.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rawEnvelope(t, seed, r.Kind(), body)
+}
+
 func stateFor(stamp [33]byte) *State {
 	s := state()
 	s.Stamp = stamp
@@ -103,6 +113,13 @@ func TestCheckRefuses(t *testing.T) {
 	shortPeer.Authority[0].Evidence = netY[:31]
 	selfPeer := vecRoutePeering()
 	selfPeer.Authority[0].Evidence = netX[:]
+	kind2 := vecRoute()
+	kind2.Authority[0].Kind = EvidenceAttestation
+	kind200 := vecRoute()
+	kind200.Authority[0] = Authority{Kind: 200, Evidence: []byte{1}}
+	thirdPeer := vecRoutePeering()
+	thirdPeer.Authority[0].Evidence = bytes.Repeat([]byte{7}, 32)
+	peeringRoute := readHex(t, "route-peering.hex")
 	lower := vecGrant()
 	lower.Sequence = 2
 	changed := vecGrant()
@@ -129,11 +146,20 @@ func TestCheckRefuses(t *testing.T) {
 		{"record form", rawEnvelope(t, 0x11, KindGrant, []byte{0xa0}), nil, record.ErrMagic},
 		{"record of another kind", rawEnvelope(t, 0x11, KindNetwork, grantBody), nil, record.ErrMagic},
 		{"record not canonical", rawEnvelope(t, 0x11, KindGrant, append(bytes.Clone(grantBody), 0)), nil, record.ErrCBOR},
-		{"grant with evidence bytes", signed(t, 0x11, withEvidence), nil, ErrField},
-		{"route with two authorities", signed(t, 0x21, twoAuth), func(s *State) { s.Stamp = gwA }, ErrField},
-		{"route by grant with evidence", signed(t, 0x21, grantEvidence), func(s *State) { s.Stamp = gwA }, ErrField},
-		{"route by peering, short peer", signed(t, 0x22, shortPeer), func(s *State) { s.Stamp = gwB }, ErrField},
-		{"route by peering with itself", signed(t, 0x22, selfPeer), func(s *State) { s.Stamp = gwB }, ErrField},
+		{"grant with evidence bytes", unchecked(t, 0x11, withEvidence), nil, ErrField},
+		{"route with two authorities", unchecked(t, 0x21, twoAuth), func(s *State) { s.Stamp = gwA }, ErrField},
+		{"route by grant with evidence", unchecked(t, 0x21, grantEvidence), func(s *State) { s.Stamp = gwA }, ErrField},
+		{"route by peering, short peer", unchecked(t, 0x22, shortPeer), func(s *State) { s.Stamp = gwB }, ErrField},
+		{"route by peering with itself", unchecked(t, 0x22, selfPeer), func(s *State) { s.Stamp = gwB }, ErrField},
+		{"route by authority kind 2", unchecked(t, 0x21, kind2), func(s *State) { s.Stamp = gwA }, ErrField},
+		{"route by an authority kind not known", unchecked(t, 0x21, kind200), func(s *State) { s.Stamp = gwA }, ErrField},
+		{"route by peering with a peer the owner has not named", unchecked(t, 0x22, thirdPeer), func(s *State) { s.Stamp = gwB }, ErrPeering},
+		{"route by peering, no peering record held", peeringRoute, func(s *State) { s.Stamp = gwB; delete(s.Peerings, nameOurs) }, ErrPeering},
+		{"route by peering, only the peer's record held", peeringRoute, func(s *State) { s.Stamp = gwB; s.Peerings = map[Name]*Peering{nameTheirs: s.Peerings[nameTheirs]} }, ErrPeering},
+		{"route by peering, a record filed under the wrong name", peeringRoute, func(s *State) { s.Stamp = gwB; s.Peerings[nameOurs] = s.Peerings[nameTheirs] }, ErrPeering},
+		{"no clock", grant, func(s *State) { s.Now = time.Time{} }, ErrNoClock},
+		{"a clock at 1970", grant, func(s *State) { s.Now = time.Unix(0, 0) }, ErrNoClock},
+		{"clock before form", grant[:len(grant)-1], func(s *State) { s.Now = time.Time{} }, ErrNoClock},
 		{"another network", grant, func(s *State) { s.Network = other }, ErrNetwork},
 		{"grant not by the owner", signed(t, 0x21, vecGrant()), func(s *State) { s.Stamp = gwA }, ErrSigner},
 		{"network not by the owner", signed(t, 0x21, vecNetwork()), func(s *State) { s.Stamp = gwA }, ErrSigner},
@@ -166,6 +192,20 @@ func TestCheckRefuses(t *testing.T) {
 	s.Owner = [33]byte{}
 	if _, err := Check(route, s); err != nil {
 		t.Fatal(err)
+	}
+	// A route record by peering is kept while this network's peering
+	// record for the peer is held, in force or not, and whatever the
+	// peer's side holds: using it is Authorized's to refuse.
+	s = stateFor(gwB)
+	s.Peerings[nameOurs].Expiry = 1
+	delete(s.Peerings, nameTheirs)
+	delete(s.Grants, nameGrantB)
+	c, err := Check(peeringRoute, s)
+	if err != nil || c.Decision != Take {
+		t.Fatalf("a route by peering whose records are not in force: %v", err)
+	}
+	if err := Authorized(c.Record.(*Route), s); !errors.Is(err, ErrPeering) {
+		t.Fatalf("and its use: %v", err)
 	}
 }
 
@@ -282,11 +322,19 @@ func TestNameOf(t *testing.T) {
 	if same(p, vecPeering()) {
 		t.Fatal("peering names")
 	}
-	// An authority kind this reader does not know still names the record.
-	r := vecRoute()
-	r.Authority = []Authority{{Kind: 200, Evidence: []byte{1, 2}}}
-	if n, err := NameOf(r); err != nil || n.Authority != 200 {
-		t.Fatalf("unknown authority: %v", err)
+	// No authority but a grant and peering names a route record, so a
+	// gateway has no names beyond its own and its owner's peers.
+	for _, kind := range []uint8{EvidenceAttestation, EvidenceOrigin, 5, 128, 200, 254} {
+		r := vecRoute()
+		r.Authority = []Authority{{Kind: kind, Evidence: []byte{1, 2}}}
+		if _, err := NameOf(r); !errors.Is(err, ErrField) {
+			t.Fatalf("authority kind %d names a route record: %v", kind, err)
+		}
+	}
+	ge := vecGrant()
+	ge.EvidenceData = []byte{1}
+	if _, err := NameOf(ge); !errors.Is(err, ErrField) {
+		t.Fatalf("a grant by kind 1 with evidence bytes: %v", err)
 	}
 	if _, err := NameOf(nil); !errors.Is(err, ErrField) {
 		t.Fatalf("no record: %v", err)
@@ -300,33 +348,53 @@ func TestAuthorized(t *testing.T) {
 		state func(*State)
 		want  error
 	}
+	at := uint64(now.Unix()) //nolint:gosec // positive
 	grantCases := []edit{
 		{"no grants", nil, func(s *State) { s.Grants = nil }, ErrAuthority},
-		{"a nil grant", nil, func(s *State) { s.Grants = []*Grant{nil} }, ErrAuthority},
-		{"grant to another member", nil, func(s *State) { s.Grants[0].Member = gwB }, ErrAuthority},
-		{"grant of another network", nil, func(s *State) { s.Grants[0].Network = netY }, ErrAuthority},
-		{"grant expired", nil, func(s *State) { s.Grants[0].Expiry = uint64(now.Unix()) }, ErrAuthority}, //nolint:gosec // positive
-		{"grant of a role not known", nil, func(s *State) { s.Grants[0].Role = 3 }, ErrAuthority},
-		{"grant by other evidence", nil, func(s *State) { s.Grants[0].Evidence = EvidenceAttestation }, ErrAuthority},
+		{"no grant to this gateway", nil, func(s *State) { delete(s.Grants, nameGrantA) }, ErrAuthority},
+		{"a nil grant", nil, func(s *State) { s.Grants[nameGrantA] = nil }, ErrAuthority},
+		{"another member's grant filed under this name", nil, func(s *State) {
+			g := vecGrant()
+			g.Member = gwB
+			s.Grants[nameGrantA] = g
+		}, ErrAuthority},
+		{"grant of another network", nil, func(s *State) { s.Grants[nameGrantA].Network = netY }, ErrAuthority},
+		{"grant expired", nil, func(s *State) { s.Grants[nameGrantA].Expiry = at }, ErrAuthority},
+		{"grant of a role not known", nil, func(s *State) { s.Grants[nameGrantA].Role = 3 }, ErrAuthority},
+		{"grant by other evidence", nil, func(s *State) { s.Grants[nameGrantA].Evidence = EvidenceAttestation }, ErrAuthority},
+		// One grant a name: a second grant to the gateway, filed anywhere
+		// else, is a record that was replaced and authorizes nothing.
+		{"a second grant under another name", func(r *Route) { r.Prefixes = []Prefix{rp("fd00:b::/48")} }, func(s *State) {
+			g := vecGrant()
+			g.Prefixes = []Prefix{gp("fd00:b::/32", 48)}
+			s.Grants[Name{Network: netX, Kind: KindGrant, Subject: gwA, Authority: 1}] = g
+			s.Grants[Name{Kind: KindGrant, Subject: gwA}] = g
+		}, ErrAuthority},
 		{"prefix outside the grant", func(r *Route) { r.Prefixes = []Prefix{rp("2001:db8:c::/64")} }, nil, ErrAuthority},
 		{"prefix longer than the maximum", func(r *Route) { r.Prefixes = []Prefix{rp("2001:db8:a:1::/65")} }, nil, ErrAuthority},
 		{"prefix shorter than the grant", func(r *Route) { r.Prefixes = []Prefix{rp("2001:db8::/32")} }, nil, ErrAuthority},
+		// The route's address is inside the granted prefix and only its
+		// length is shorter: a /48 grant never gives the /32 around it.
+		{"a /32 route under a /48 grant at the same address", func(r *Route) { r.Prefixes = []Prefix{rp("2001:db8::/32")} },
+			func(s *State) { s.Grants[nameGrantA].Prefixes = []Prefix{gp("2001:db8::/48", 64)} }, ErrAuthority},
 		{"one prefix of two outside", func(r *Route) { r.Prefixes = append(r.Prefixes, rp("2001:db8:c::/64")) }, nil, ErrAuthority},
 		{"another family", func(r *Route) { r.Prefixes = []Prefix{rp("192.0.2.0/24")} }, nil, ErrAuthority},
-		{"authority kind 2", func(r *Route) { r.Authority[0].Kind = EvidenceAttestation }, nil, ErrAuthority},
-		{"authority kind 3", func(r *Route) { r.Authority[0].Kind = EvidenceOrigin }, nil, ErrAuthority},
-		{"authority kind not known", func(r *Route) { r.Authority[0].Kind = 200 }, nil, ErrAuthority},
+		{"the route record expired", func(r *Route) { r.Expiry = at }, nil, ErrAuthority},
+		{"the route record long expired", func(r *Route) { r.Expiry = 1 }, nil, ErrAuthority},
+		{"authority kind 2", func(r *Route) { r.Authority[0].Kind = EvidenceAttestation }, nil, ErrField},
+		{"authority kind 3", func(r *Route) { r.Authority[0].Kind = EvidenceOrigin }, nil, ErrField},
+		{"authority kind not known", func(r *Route) { r.Authority[0].Kind = 200 }, nil, ErrField},
 		{"two authorities", func(r *Route) { r.Authority = append(r.Authority, Authority{Kind: 2}) }, nil, ErrField},
 		{"another network's route", nil, func(s *State) { s.Network = netY }, ErrNetwork},
+		{"no clock", nil, func(s *State) { s.Now = time.Time{} }, ErrNoClock},
+		{"a clock at 1970", nil, func(s *State) { s.Now = time.Unix(0, 0) }, ErrNoClock},
+		{"a clock before 1970", nil, func(s *State) { s.Now = time.Unix(-1, 0) }, ErrNoClock},
 		{"grant at its maximum length", func(r *Route) { r.Prefixes = []Prefix{rp("2001:db8:a:ffff::/64")} }, nil, nil},
 		{"the whole granted prefix", func(r *Route) { r.Prefixes = []Prefix{rp("2001:db8:a::/48")} }, nil, nil},
-		{"grant to a border gateway", nil, func(s *State) { s.Grants[0].Role = RoleBorder }, nil},
-		{"grant one second from expiry", nil, func(s *State) { s.Grants[0].Expiry = uint64(now.Unix()) + 1 }, nil}, //nolint:gosec // positive
-		{"prefixes under two grants", func(r *Route) { r.Prefixes = append(r.Prefixes, rp("fd00:b::/48")) }, func(s *State) {
-			g := vecGrant()
-			g.Prefixes = []Prefix{gp("fd00:b::/32", 48)}
-			s.Grants = append(s.Grants, g)
-		}, nil},
+		{"two prefixes of one grant", func(r *Route) { r.Prefixes = append(r.Prefixes, rp("fd00:a:1::/48")) }, nil, nil},
+		{"grant to a border gateway", nil, func(s *State) { s.Grants[nameGrantA].Role = RoleBorder }, nil},
+		{"grant one second from expiry", nil, func(s *State) { s.Grants[nameGrantA].Expiry = at + 1 }, nil},
+		{"route one second from expiry", func(r *Route) { r.Expiry = at + 1 }, nil, nil},
 	}
 	for _, c := range grantCases {
 		r, s := vecRoute(), state()
@@ -340,31 +408,42 @@ func TestAuthorized(t *testing.T) {
 			t.Errorf("by grant, %s: got %v, want %v", c.name, err, c.want)
 		}
 	}
-	// s.Peerings[0] is this network's record, s.Peerings[1] the peer's.
 	peeringCases := []edit{
 		{"no peering records", nil, func(s *State) { s.Peerings = nil }, ErrPeering},
-		{"only this network's record", nil, func(s *State) { s.Peerings = s.Peerings[:1] }, ErrPeering},
-		{"only the peer's record", nil, func(s *State) { s.Peerings = s.Peerings[1:] }, ErrPeering},
-		{"a nil record", nil, func(s *State) { s.Peerings[1] = nil }, ErrPeering},
-		{"this network's record expired", nil, func(s *State) { s.Peerings[0].Expiry = uint64(now.Unix()) }, ErrPeering}, //nolint:gosec // positive
-		{"the peer's record expired", nil, func(s *State) { s.Peerings[1].Expiry = 1 }, ErrPeering},
-		{"this network's record names another border", nil, func(s *State) { s.Peerings[0].Borders = [][33]byte{gwA} }, ErrPeering},
-		{"the peer's record names another border", nil, func(s *State) { s.Peerings[1].Borders = [][33]byte{gwA} }, ErrPeering},
-		{"the peer's record names a third network", nil, func(s *State) { s.Peerings[1].Peer = [32]byte{7} }, ErrPeering},
-		{"this network's record is with a third network", nil, func(s *State) { s.Peerings[0].Peer = [32]byte{7} }, ErrPeering},
+		{"only this network's record", nil, func(s *State) { delete(s.Peerings, nameTheirs) }, ErrPeering},
+		{"only the peer's record", nil, func(s *State) { delete(s.Peerings, nameOurs) }, ErrPeering},
+		{"a nil record", nil, func(s *State) { s.Peerings[nameTheirs] = nil }, ErrPeering},
+		{"the peer's record filed under this network's name", nil, func(s *State) { s.Peerings[nameOurs] = s.Peerings[nameTheirs] }, ErrPeering},
+		{"this network's record expired", nil, func(s *State) { s.Peerings[nameOurs].Expiry = at }, ErrPeering},
+		{"the peer's record expired", nil, func(s *State) { s.Peerings[nameTheirs].Expiry = 1 }, ErrPeering},
+		{"this network's record names another border", nil, func(s *State) { s.Peerings[nameOurs].Borders = [][33]byte{gwA} }, ErrPeering},
+		{"the peer's record names another border", nil, func(s *State) { s.Peerings[nameTheirs].Borders = [][33]byte{gwA} }, ErrPeering},
+		{"the peer's record names a third network", nil, func(s *State) { s.Peerings[nameTheirs].Peer = [32]byte{7} }, ErrPeering},
+		{"this network's record is with a third network", nil, func(s *State) { s.Peerings[nameOurs].Peer = [32]byte{7} }, ErrPeering},
 		{"the route names a third network", func(r *Route) { r.Authority[0].Evidence = bytes.Repeat([]byte{7}, 32) }, nil, ErrPeering},
 		{"prefix outside the import list", func(r *Route) { r.Prefixes = []Prefix{rp("2001:db8:c::/48")} }, nil, ErrPeering},
 		{"prefix longer than the import's maximum", func(r *Route) { r.Prefixes = []Prefix{rp("2001:db8:b::/65")} }, nil, ErrPeering},
+		{"prefix shorter than the import", func(r *Route) { r.Prefixes = []Prefix{rp("2001:db8::/32")} }, nil, ErrPeering},
 		{"prefix only in the peer's import list", func(r *Route) { r.Prefixes = []Prefix{rp("2001:db8:a::/48")} }, nil, ErrPeering},
 		{"one prefix of two outside", func(r *Route) { r.Prefixes = append(r.Prefixes, rp("2001:db8:c::/48")) }, nil, ErrPeering},
-		{"a grant does not stand in for peering", func(r *Route) { r.Gateway = gwA }, nil, ErrPeering},
+		{"the route record expired", func(r *Route) { r.Expiry = at }, nil, ErrAuthority},
+		// The grant makes the gateway a member with the role border; the
+		// peering records give it the prefixes. Neither stands in for the
+		// other.
+		{"no grant to the gateway", nil, func(s *State) { delete(s.Grants, nameGrantB) }, ErrPeering},
+		{"the gateway's grant has the role gateway", nil, func(s *State) { s.Grants[nameGrantB].Role = RoleGateway }, ErrPeering},
+		{"the gateway's grant has a role not known", nil, func(s *State) { s.Grants[nameGrantB].Role = 3 }, ErrPeering},
+		{"the gateway's grant expired", nil, func(s *State) { s.Grants[nameGrantB].Expiry = at }, ErrPeering},
+		{"the gateway's grant is by other evidence", nil, func(s *State) { s.Grants[nameGrantB].Evidence = EvidenceOrigin }, ErrPeering},
+		{"a gateway named by no peering record", func(r *Route) { r.Gateway = gwA }, func(s *State) { s.Grants[nameGrantA].Role = RoleBorder }, ErrPeering},
 		{"short peer", func(r *Route) { r.Authority[0].Evidence = netY[:31] }, nil, ErrField},
+		{"no clock", nil, func(s *State) { s.Now = time.Time{} }, ErrNoClock},
 		{"a longer imported prefix", func(r *Route) { r.Prefixes = []Prefix{rp("2001:db8:b:1::/64")} }, nil, nil},
 		{"a second border among several", nil, func(s *State) {
-			s.Peerings[0].Borders = [][33]byte{gwA, gwB}
-			s.Peerings[1].Borders = [][33]byte{gwB, owner}
+			s.Peerings[nameOurs].Borders = [][33]byte{gwA, gwB}
+			s.Peerings[nameTheirs].Borders = [][33]byte{gwB, owner}
 		}, nil},
-		{"no grant needed", nil, func(s *State) { s.Grants = nil }, nil},
+		{"the border's grant covers none of the prefixes", nil, func(s *State) { s.Grants[nameGrantB].Prefixes = []Prefix{gp("fd00:9::/32", 32)} }, nil},
 	}
 	for _, c := range peeringCases {
 		r, s := vecRoutePeering(), state()
@@ -382,12 +461,64 @@ func TestAuthorized(t *testing.T) {
 	// network gives nothing here.
 	z := [32]byte{9}
 	s := state()
-	s.Peerings = []*Peering{
-		{Network: netY, Peer: z, Import: []Prefix{gp("2001:db8:b::/48", 64)}, Borders: [][33]byte{gwB}, Expiry: vecExpiry, Sequence: 1},
-		{Network: z, Peer: netY, Import: []Prefix{gp("2001:db8:b::/48", 64)}, Borders: [][33]byte{gwB}, Expiry: vecExpiry, Sequence: 1},
-	}
+	s.Peerings = nil
+	put(s,
+		&Peering{Network: netY, Peer: z, Import: []Prefix{gp("2001:db8:b::/48", 64)}, Borders: [][33]byte{gwB}, Expiry: vecExpiry, Sequence: 1},
+		&Peering{Network: z, Peer: netY, Import: []Prefix{gp("2001:db8:b::/48", 64)}, Borders: [][33]byte{gwB}, Expiry: vecExpiry, Sequence: 1})
 	if err := Authorized(vecRoutePeering(), s); !errors.Is(err, ErrPeering) {
 		t.Fatalf("a third network's peering: %v", err)
+	}
+}
+
+// otherSigner is a wallet whose signatures are another key's.
+type otherSigner struct {
+	wallet.Interface
+	other wallet.Interface
+}
+
+func (w otherSigner) CreateSignature(ctx context.Context, args wallet.CreateSignatureArgs, originator string) (*wallet.CreateSignatureResult, error) {
+	return w.other.CreateSignature(ctx, args, originator)
+}
+
+// TestSignChecks: Sign hands back nothing a reader would refuse on form or
+// on its signature.
+func TestSignChecks(t *testing.T) {
+	w, _ := walletOf(t, 0x11)
+	other, _ := walletOf(t, 0x12)
+	// A wallet that signs with a key that is not its identity's: only the
+	// signature check in Sign can see it.
+	if b, err := Sign(context.Background(), otherSigner{w, other}, orig, vecGrant()); !errors.Is(err, ErrSignature) || b != nil {
+		t.Fatalf("a signature that does not verify was handed back: %v", err)
+	}
+	withEvidence := vecGrant()
+	withEvidence.EvidenceData = []byte{1}
+	twoAuth := vecRoute()
+	twoAuth.Authority = append(twoAuth.Authority, Authority{Kind: EvidencePeering, Evidence: netY[:]})
+	kind2 := vecRoute()
+	kind2.Authority[0].Kind = EvidenceAttestation
+	shortPeer := vecRoutePeering()
+	shortPeer.Authority[0].Evidence = netY[:31]
+	for name, r := range map[string]Record{"grant with evidence bytes": withEvidence, "two authorities": twoAuth,
+		"authority kind 2": kind2, "short peer": shortPeer} {
+		if _, err := r.Encode(); err != nil {
+			t.Fatalf("%s: the body alone is well formed: %v", name, err)
+		}
+		if b, err := Sign(context.Background(), w, orig, r); !errors.Is(err, ErrField) || b != nil {
+			t.Errorf("%s: Sign: %v", name, err)
+		}
+	}
+}
+
+// TestDerivation pins the signing key's derivation to the static file's:
+// [1, "bgateway"], key id "grants", counterparty anyone.
+func TestDerivation(t *testing.T) {
+	d := Derivation()
+	if d.Protocol != (wallet.Protocol{SecurityLevel: wallet.SecurityLevelEveryApp, Protocol: "bgateway"}) || d.KeyID != "grants" ||
+		d.Counterparty != nil || d.Party().Type != wallet.CounterpartyTypeAnyone {
+		t.Fatalf("derivation: %+v", d)
+	}
+	if err := d.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -427,7 +558,9 @@ func fuzzRecord(f *testing.F, kind uint8, seeds ...string) {
 	})
 }
 
-func FuzzDecodeGrant(f *testing.F) { fuzzRecord(f, KindGrant, "grant.body.hex") }
+func FuzzDecodeGrant(f *testing.F) {
+	fuzzRecord(f, KindGrant, "grant.body.hex", "grant-border.body.hex")
+}
 
 func FuzzDecodeRoute(f *testing.F) {
 	fuzzRecord(f, KindRoute, "route.body.hex", "route-peering.body.hex")
@@ -438,7 +571,7 @@ func FuzzDecodeNetwork(f *testing.F) { fuzzRecord(f, KindNetwork, "network.body.
 func FuzzDecodePeering(f *testing.F) { fuzzRecord(f, KindPeering, "peering.body.hex") }
 
 func FuzzCheck(f *testing.F) {
-	fuzzSeeds(f, "grant.hex", "route.hex", "route-peering.hex", "network.hex", "peering.hex")
+	fuzzSeeds(f, "grant.hex", "grant-border.hex", "route.hex", "route-peering.hex", "network.hex", "peering.hex")
 	f.Fuzz(func(t *testing.T, b []byte) {
 		e, err := Parse(b)
 		if err != nil {

@@ -79,6 +79,12 @@ func vecGrant() *Grant {
 		Role: RoleGateway, Evidence: EvidenceGrant, AS: 64512, HasAS: true, Expiry: vecExpiry, Sequence: 3}
 }
 
+func vecGrantBorder() *Grant {
+	return &Grant{Network: netX, Member: gwB, Prefixes: []Prefix{gp("2001:db8:e::/48", 64), gp("192.0.2.0/24", 28)},
+		Role: RoleBorder, Evidence: EvidenceGrant, Expiry: vecExpiry, Sequence: 1,
+		Extra: cbor.Map{{Key: uint64(24), Val: []byte("later")}}}
+}
+
 func vecRoute() *Route {
 	return &Route{Network: netX, Gateway: gwA, Prefixes: []Prefix{rp("2001:db8:a:1::/64")},
 		Locators: []Locator{lo("[2001:db8:ffff::a]:8750", 1, 3), lo("[2001:db8:ffff::1a]:8750", 1, 1)},
@@ -115,6 +121,7 @@ type vector struct {
 func vectors() []vector {
 	return []vector{
 		{"grant", vecGrant(), 0x11},
+		{"grant-border", vecGrantBorder(), 0x11},
 		{"route", vecRoute(), 0x21},
 		{"route-peering", vecRoutePeering(), 0x22},
 		{"network", vecNetwork(), 0x11},
@@ -125,9 +132,40 @@ func vectors() []vector {
 func state() *State {
 	theirs := &Peering{Network: netY, Peer: netX, Import: []Prefix{gp("2001:db8:a::/48", 64)},
 		Borders: [][33]byte{gwB}, Expiry: vecExpiry, Sequence: 1}
-	return &State{Network: netX, Owner: owner, Now: now, Grants: []*Grant{vecGrant()},
-		Peerings: []*Peering{vecPeering(), theirs}}
+	s := &State{Network: netX, Owner: owner, Now: now}
+	put(s, vecGrant(), vecGrantBorder(), vecPeering(), theirs)
+	return s
 }
+
+// put files records in a state as a holder does: one a name.
+func put(s *State, rs ...Record) {
+	if s.Grants == nil {
+		s.Grants = map[Name]*Grant{}
+	}
+	if s.Peerings == nil {
+		s.Peerings = map[Name]*Peering{}
+	}
+	for _, r := range rs {
+		n, err := NameOf(r)
+		if err != nil {
+			panic(err)
+		}
+		switch v := r.(type) {
+		case *Grant:
+			s.Grants[n] = v
+		case *Peering:
+			s.Peerings[n] = v
+		}
+	}
+}
+
+// The names the test state files its records under.
+var (
+	nameGrantA = Name{Network: netX, Kind: KindGrant, Subject: gwA}
+	nameGrantB = Name{Network: netX, Kind: KindGrant, Subject: gwB}
+	nameOurs   = Name{Network: netX, Kind: KindPeering, Peer: netY}
+	nameTheirs = Name{Network: netY, Kind: KindPeering, Peer: netX}
+)
 
 // TestVectors holds the package to the vectors in testdata, which
 // tools/vectors/gen.py wrote with its own CBOR, curve, signature and key
@@ -212,6 +250,9 @@ func TestStaticFile(t *testing.T) {
 		t.Fatalf("%d grants, %d routes", len(gs), len(rs))
 	}
 	s := &State{Now: time.Unix(int64(issued), 0)} //nolint:gosec // bounded above
+	if s.Now.Unix() <= 0 {
+		t.Fatal("the file has no issue time")
+	}
 	for i, v := range gs {
 		raw, err := cbor.Encode(v)
 		if err != nil {
@@ -226,7 +267,7 @@ func TestStaticFile(t *testing.T) {
 			t.Fatalf("grant %d as a single record:\n%x\n%x (%v)", i, got, raw, err)
 		}
 		s.Network = g.Network
-		s.Grants = append(s.Grants, g)
+		put(s, g)
 	}
 	for i, v := range rs {
 		raw, err := cbor.Encode(v)

@@ -22,13 +22,44 @@ type State struct {
 	// Held returns what the holder keeps for a name, or nil. A nil
 	// function holds nothing.
 	Held func(Name) *Held
-	// Grants are the grants the holder has taken for Network. Authorized
-	// reads the ones that have not expired.
-	Grants []*Grant
-	// Peerings are the peering records the holder has taken: Network's
-	// own, and those of other networks that name Network, each checked
-	// under its own owner. Authorized reads the ones that have not expired.
-	Peerings []*Peering
+	// Grants holds the grant in force under each name: one grant a name,
+	// keyed by the grant's NameOf. A holder puts a grant here when Check
+	// says Take and removes it when Check says Withdraw, so a grant that
+	// was replaced is never here, expired or not. Authorized looks a grant
+	// up by name and reads no other.
+	Grants map[Name]*Grant
+	// Peerings holds the peering record in force under each name, keyed
+	// by the record's NameOf, on the same rule: Network's own records, and
+	// those of other networks that name Network, each checked under its
+	// own network and owner.
+	Peerings map[Name]*Peering
+}
+
+// grant is the grant held for a member of this network, or nil. A record
+// filed under a name that is not its own is not read.
+func (s *State) grant(member [33]byte) *Grant {
+	g := s.Grants[Name{Network: s.Network, Kind: KindGrant, Subject: member}]
+	if g == nil || g.Network != s.Network || g.Member != member {
+		return nil
+	}
+	return g
+}
+
+// peering is the peering record held that network signed about peer, or nil.
+func (s *State) peering(network, peer [32]byte) *Peering {
+	p := s.Peerings[Name{Network: network, Kind: KindPeering, Peer: peer}]
+	if p == nil || p.Network != network || p.Peer != peer {
+		return nil
+	}
+	return p
+}
+
+// clock refuses a state with no clock.
+func (s *State) clock() error {
+	if s.Now.IsZero() || s.Now.Unix() <= 0 {
+		return ErrNoClock
+	}
+	return nil
 }
 
 // Checked is a record that passed Check.
@@ -45,25 +76,33 @@ type Checked struct {
 // Check runs the record-level checks on one envelope, in this order,
 // stopping at the first failure:
 //
+//  0. the state has a clock (ErrNoClock);
 //  1. the envelope's form, with no key but its five, and a known kind
 //     (bcommon record's errors, ErrCritical, ErrField, ErrKind);
 //  2. the signer is the identity the carrier's stamp key derives from
 //     (ErrStamp);
 //  3. the signature is the signer's (ErrSignature);
-//  4. the record's form, and that of a record that travels alone: a grant
-//     by evidence kind 1 carries no evidence bytes, a route record shows
-//     one authority (bcommon record's errors, ErrCritical, ErrField); it
-//     names this network (ErrNetwork);
+//  4. the record's form, and that of a record that travels alone (NameOf):
+//     a grant by evidence kind 1 carries no evidence bytes, a route record
+//     shows one authority, a grant or peering (bcommon record's errors,
+//     ErrCritical, ErrField); it names this network (ErrNetwork);
 //  5. the signer may sign this kind: the proven owner for a network
 //     record, a grant and a peering record, and the gateway it names for a
 //     route record (ErrNoOwner, ErrSigner);
-//  6. the sequence is not below the one held for the record's name, and
+//  6. a route record by peering names a peer this network's owner has
+//     named: the state holds this network's peering record for that peer,
+//     expired or not (ErrPeering). A gateway cannot make a name for a peer
+//     of its own choosing;
+//  7. the sequence is not below the one held for the record's name, and
 //     the record is the same if the sequence is (ErrSequence,
 //     ErrDifferent).
 //
 // A route record that passes is kept; it is used only once Authorized also
-// passes, which may be later, when its grant or its peering records arrive.
+// passes, which may be later, when its grant or the peer's record arrives.
 func Check(env []byte, s *State) (*Checked, error) {
+	if err := s.clock(); err != nil {
+		return nil, err
+	}
 	e, err := Parse(env)
 	if err != nil {
 		return nil, err
@@ -78,9 +117,6 @@ func Check(env []byte, s *State) (*Checked, error) {
 	if err != nil {
 		return nil, err
 	}
-	if g, ok := r.(*Grant); ok && g.Evidence == EvidenceGrant && len(g.EvidenceData) != 0 {
-		return nil, fmt.Errorf("%w: a grant by evidence kind 1 carries no bytes: the owner's signature is the evidence", ErrField)
-	}
 	name, err := NameOf(r)
 	if err != nil {
 		return nil, err
@@ -91,6 +127,9 @@ func Check(env []byte, s *State) (*Checked, error) {
 	if rt, ok := r.(*Route); ok {
 		if e.Signer != rt.Gateway {
 			return nil, fmt.Errorf("%w: a route record is signed by its gateway", ErrSigner)
+		}
+		if name.Authority == EvidencePeering && s.peering(s.Network, name.Peer) == nil {
+			return nil, fmt.Errorf("%w: this network has no peering record for %x", ErrPeering, name.Peer[:8])
 		}
 	} else {
 		if checkKey(s.Owner, "owner") != nil {
@@ -112,21 +151,24 @@ func Check(env []byte, s *State) (*Checked, error) {
 }
 
 // Authorized checks that a route record may be used, by the one authority
-// it shows.
+// it shows. The state needs a clock (ErrNoClock), the route record names
+// this network (ErrNetwork) and has not expired (ErrAuthority).
 //
-// By a grant (kind 1): every prefix lies inside a prefix that a grant of
-// s.Grants gives the route's gateway, no longer than that grant's maximum
-// length; the grant is the owner's (evidence kind 1), to a gateway or a
-// border gateway, for this network, and has not expired. Otherwise
-// ErrAuthority.
+// By a grant (kind 1): the one grant s.Grants holds for the route's
+// gateway has not expired, is the owner's (evidence kind 1), to a gateway
+// or a border gateway, and every prefix lies inside one of its prefixes, no
+// longer than that prefix's maximum length. Otherwise ErrAuthority.
 //
-// By peering (kind 4): s.Peerings holds this network's record for the peer
-// and the peer's record for this network, neither expired, both naming the
-// route's gateway as a border, and every prefix lies inside the import list
-// of this network's record. Otherwise ErrPeering.
-//
-// Any other authority kind gives nothing here: ErrAuthority.
+// By peering (kind 4): the one grant s.Grants holds for the route's
+// gateway has not expired, is the owner's and has the role border;
+// s.Peerings holds this network's record for the peer and the peer's
+// record for this network, neither expired, both naming the gateway as a
+// border; and every prefix lies inside the import list of this network's
+// record. Otherwise ErrPeering.
 func Authorized(r *Route, s *State) error {
+	if err := s.clock(); err != nil {
+		return err
+	}
 	name, err := NameOf(r)
 	if err != nil {
 		return err
@@ -134,43 +176,35 @@ func Authorized(r *Route, s *State) error {
 	if r.Network != s.Network {
 		return fmt.Errorf("%w: the record is for %x", ErrNetwork, r.Network[:8])
 	}
-	switch name.Authority {
-	case EvidenceGrant:
+	if !Live(r, s.Now) {
+		return fmt.Errorf("%w: the route record expired at %d", ErrAuthority, r.Expiry)
+	}
+	g := s.grant(r.Gateway)
+	if g != nil && !Live(g, s.Now) {
+		g = nil
+	}
+	if name.Authority == EvidenceGrant {
 		for _, p := range r.Prefixes {
-			ok := false
-			for _, g := range s.Grants {
-				if g != nil && g.Network == s.Network && g.Member == r.Gateway && Live(g, s.Now) && g.Covers(p.Prefix) {
-					ok = true
-					break
-				}
-			}
-			if !ok {
+			if g == nil || !g.Covers(p.Prefix) {
 				return fmt.Errorf("%w: no live grant gives %x the prefix %v", ErrAuthority, r.Gateway[:8], p.Prefix)
 			}
 		}
 		return nil
-	case EvidencePeering:
-		var ours, theirs *Peering
-		for _, p := range s.Peerings {
-			if p == nil || !Live(p, s.Now) || !p.Names(r.Gateway) {
-				continue
-			}
-			switch {
-			case p.Network == s.Network && p.Peer == name.Peer:
-				ours = p
-			case p.Network == name.Peer && p.Peer == s.Network:
-				theirs = p
-			}
-		}
-		if ours == nil || theirs == nil {
+	}
+	// NameOf takes no kind but a grant and peering.
+	if g == nil || g.Role != RoleBorder || g.Evidence != EvidenceGrant {
+		return fmt.Errorf("%w: %x holds no live grant as a border gateway", ErrPeering, r.Gateway[:8])
+	}
+	ours, theirs := s.peering(s.Network, name.Peer), s.peering(name.Peer, s.Network)
+	for _, p := range []*Peering{ours, theirs} {
+		if p == nil || !Live(p, s.Now) || !p.Names(r.Gateway) {
 			return fmt.Errorf("%w: the two peering records with %x are not both in force naming %x", ErrPeering, name.Peer[:8], r.Gateway[:8])
 		}
-		for _, p := range r.Prefixes {
-			if !ours.Accepts(p.Prefix) {
-				return fmt.Errorf("%w: %v is not in the import list", ErrPeering, p.Prefix)
-			}
-		}
-		return nil
 	}
-	return fmt.Errorf("%w: authority kind %d gives nothing", ErrAuthority, name.Authority)
+	for _, p := range r.Prefixes {
+		if !ours.Accepts(p.Prefix) {
+			return fmt.Errorf("%w: %v is not in the import list", ErrPeering, p.Prefix)
+		}
+	}
+	return nil
 }

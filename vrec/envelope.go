@@ -35,11 +35,15 @@ func message(kind uint8, body []byte) []byte {
 func Hash(body []byte) [32]byte { return sha256.Sum256(body) }
 
 // Sign writes the envelope of r, signed by the wallet's identity. It checks
-// what it wrote as a reader would, short of who may sign what: Check does
-// that.
+// what it wrote as a reader would: the envelope's form, the signature, the
+// record's form and the form of a record that travels alone (NameOf). Who
+// may sign what is Check's to say.
 func Sign(ctx context.Context, w wallet.Interface, originator string, r Record) ([]byte, error) {
 	if w == nil || r == nil {
 		return nil, fmt.Errorf("%w: no wallet or no record", ErrField)
+	}
+	if _, err := NameOf(r); err != nil {
+		return nil, err
 	}
 	body, err := r.Encode()
 	if err != nil {
@@ -74,7 +78,10 @@ func Sign(ctx context.Context, w wallet.Interface, originator string, r Record) 
 		err = e.Verify()
 	}
 	if err == nil {
-		_, err = e.Record()
+		var back Record
+		if back, err = e.Record(); err == nil {
+			_, err = NameOf(back)
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("vrec: the envelope just signed does not check: %w", err)

@@ -35,12 +35,20 @@
 // The group of a network record (key 3) is a map with no magic: 1 the hall
 // (text, 12 to 42 bytes of lowercase letters and underscores), 2 the origin
 // (36 bytes: a txid and an output index), 3 the group id (16 bytes). These
-// are the three values borg names a group by. The hall's full grammar is
-// borg's to check.
+// are the three values borg names a group by. The hall is held to its
+// length and its alphabet only: its full grammar is borg's (borgrec), which
+// this package does not build on, and bcommon exports no hall rule.
+//
+// Only a record's own maps are held to the rule on keys of 64 and above.
+// The value kept under an unknown key is opaque: whatever it holds, it is
+// written back as read.
 //
 // A route record that shows peering (authority kind 4) carries the peer
 // network's TopicID, 32 bytes, as that authority's evidence. A route record
-// that travels alone shows exactly one authority.
+// that travels alone shows exactly one authority, a grant (kind 1) or
+// peering (kind 4). A route record by peering is used only when its gateway
+// holds a grant with the role border in the network: the grant makes it a
+// member, the peering records give it the prefixes.
 //
 // # Checks
 //
@@ -167,6 +175,9 @@ var (
 	ErrNetwork = errors.New("vrec: another network's record")
 	// ErrSigner is a record signed by a key that may not sign its kind.
 	ErrSigner = errors.New("vrec: wrong signer for this kind of record")
+	// ErrNoClock is a check asked for with no clock: a zero time, or one at
+	// or before 1970, would let nothing expire.
+	ErrNoClock = errors.New("vrec: no clock given")
 	// ErrNoOwner is a check asked for with no proven owner.
 	ErrNoOwner = errors.New("vrec: no proven owner given")
 	// ErrSequence is a record older than the one held under its name.
@@ -333,7 +344,9 @@ func ExpiryOf(r Record) uint64 { _, e, _ := r.head(); return e }
 func SequenceOf(r Record) uint64 { _, _, s := r.head(); return s }
 
 // Derivation is the signing key's derivation: counterparty anyone, so
-// anyone recomputes the key from the signer's identity key.
+// anyone recomputes the key from the signer's identity key. The protocol
+// is written out here because the value bgateway uses is in a package
+// internal to bgateway, and bcommon exports none; TestDerivation pins it.
 func Derivation() pushdrop.Derivation {
 	return pushdrop.Derivation{
 		Protocol: wallet.Protocol{SecurityLevel: wallet.SecurityLevelEveryApp, Protocol: ProtocolName},
