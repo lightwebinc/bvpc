@@ -61,6 +61,7 @@ const usage = `bvpc: the records of a virtual network
   bvpc verify            NETWORK [-in FILE]
   bvpc export static     -home DIR NETWORK -out FILE [-partial]
   bvpc export assertions NETWORK [-out FILE] [-partial]
+  bvpc export bgp        NETWORK -as N -out FILE [-member KEY] [-list NAME] [-partial] VALIDATORS
   bvpc evidence bind     -member KEY -as N -prefix PREFIX -not-after UNIX -out FILE
   bvpc evidence frame    -binding FILE -rsc FILE -out FILE
   bvpc evidence check    -evidence FILE -member KEY -as N -prefix PREFIX[,MAX] VALIDATORS
@@ -626,6 +627,7 @@ func init() {
 		"verify":            verifyCmd,
 		"export static":     exportStatic,
 		"export assertions": exportAssertions,
+		"export bgp":        exportBGP,
 		"evidence bind":     evidenceBind,
 		"evidence frame":    evidenceFrame,
 		"evidence check":    evidenceCheck,

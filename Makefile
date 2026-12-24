@@ -4,7 +4,7 @@ export GOWORK := off
 # How long each Fuzz target runs under `make fuzz`.
 FUZZTIME ?= 30s
 
-.PHONY: all build test test-race vet lint fuzz vectors vectors-check sizes bgw-verify routers rsc
+.PHONY: all build test test-race vet lint fuzz vectors vectors-check sizes bgw-verify routers rsc border
 
 all: vet test
 
@@ -64,6 +64,12 @@ bgw-verify:
 # `make test`. DIR, when given, is an empty directory that keeps the run.
 routers:
 	test/routers/run.sh $(DIR)
+
+# The border rig: FRR announcing only what `bvpc export bgp` lets it, to an
+# upstream that validates origin against the lab trust anchor
+# (docs/border.md). Not part of `make test`. DIR keeps the run.
+border:
+	test/border/run.sh $(DIR)
 
 # The RSC lab trial: a lab trust anchor, an RSC over a binding, checked by
 # Routinator and rpki-client (docs/rsc.md); then the evidence package's live

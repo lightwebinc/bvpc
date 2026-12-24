@@ -14,6 +14,14 @@ Usage:
                                            [--ee-from DAYS] [--ee-days DAYS]
   mkrsc.py binding OUT/FILE --as N --prefix P ... [--key HEX] [--not-after UNIX]
                                            a binding (deterministic CBOR)
+  mkrsc.py roa    OUT NAME --as N --prefix P[-MAX] ... [--remove]
+                                           a ROA (RFC 9582) published in the
+                                           trust anchor's publication point,
+                                           or taken out of it; the manifest
+                                           and CRL are made again
+
+Revocations (--revoke) are kept in OUT/state.json: a later repo or roa
+keeps every name revoked before.
 
 Needs python3-cryptography. DER for CMS and the RPKI eContent is written
 here by hand, so no patched OpenSSL is needed.
@@ -46,6 +54,7 @@ OID_MD_ATTR = "1.2.840.113549.1.9.4"
 OID_ST_ATTR = "1.2.840.113549.1.9.5"
 OID_CT_MFT = "1.2.840.113549.1.9.16.1.26"
 OID_CT_RSC = "1.2.840.113549.1.9.16.1.48"
+OID_CT_ROA = "1.2.840.113549.1.9.16.1.24"
 OID_IPADDR = x509.ObjectIdentifier("1.3.6.1.5.5.7.1.7")
 OID_ASID = x509.ObjectIdentifier("1.3.6.1.5.5.7.1.8")
 OID_POLICY = x509.ObjectIdentifier("1.3.6.1.5.5.7.14.2")
@@ -290,6 +299,20 @@ def rsc_content(as_ranges, prefixes, digests, names):
     return seq(seq(res), seq(oid(OID_SHA256)), seq(*items))
 
 
+def roa_content(asn, prefixes):
+    """RouteOriginAttestation (RFC 9582 section 4): version 0 (the
+    default, so absent), asID, one IPv6 family of addresses with an
+    optional maxLength each."""
+    addrs = []
+    for p in sorted(prefixes, key=lambda x: ipaddress.ip_network(x[0])):
+        net = ipaddress.ip_network(p[0])
+        a = _prefix_bits(net)
+        if p[1] is not None:
+            a += integer(p[1])
+        addrs.append(seq(a))
+    return seq(integer(asn), seq(seq(octets(b"\x00\x02"), seq(*addrs))))
+
+
 def manifest_content(number, tu, nu, files):
     fl = [seq(ia5(n), bitstring(hashlib.sha256(b).digest())) for n, b in sorted(files.items())]
     return seq(integer(number), gentime(tu), gentime(nu), oid(OID_SHA256), seq(*fl))
@@ -329,7 +352,11 @@ def cmd_repo(a):
            .next_update(t + dt.timedelta(days=1))
            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ta_key.public_key()), critical=False)
            .add_extension(x509.CRLNumber(state["mft"]), critical=False))
+    state.setdefault("revoked", [])
     for n in a.revoke or []:
+        if n not in state["revoked"]:
+            state["revoked"].append(n)
+    for n in state["revoked"]:
         crl = crl.add_revoked_certificate(
             x509.RevokedCertificateBuilder().serial_number(state["ee"][n]).revocation_date(t - dt.timedelta(minutes=5)).build())
     crl_der = crl.sign(ta_key, hashes.SHA256()).public_bytes(serialization.Encoding.DER)
@@ -340,7 +367,12 @@ def cmd_repo(a):
     mk = newkey()
     tu, nu = t - dt.timedelta(minutes=5), t + dt.timedelta(days=1)
     ee = ee_cert(ta_key, ta, state["serial"], mk, tu, nu, inherit_ip(), inherit_as(), BASE + "ta/ta.mft")
-    mft = signed_object(OID_CT_MFT, manifest_content(state["mft"], tu, nu, {"ta.crl": crl_der}), ee, mk, t)
+    files = {"ta.crl": crl_der}
+    tadir = os.path.join(out, "repo", "ta")
+    for f in sorted(os.listdir(tadir)):
+        if f.endswith(".roa"):
+            files[f] = open(os.path.join(tadir, f), "rb").read()
+    mft = signed_object(OID_CT_MFT, manifest_content(state["mft"], tu, nu, files), ee, mk, t)
     open(os.path.join(out, "repo", "ta", "ta.mft"), "wb").write(mft)
     json.dump(state, open(state_p, "w"))
 
@@ -371,6 +403,38 @@ def cmd_rsc(a):
     state["ee"][a.name] = state["serial"]
     json.dump(state, open(state_p, "w"))
     print("%s %d bytes, EE serial %d" % (p, len(obj), state["serial"]))
+
+
+def cmd_roa(a):
+    """A ROA signed by its own EE certificate (one key pair a ROA),
+    published as ta/NAME.roa, or removed; then the CRL and manifest are
+    made again so the manifest lists exactly the ROAs present."""
+    out = a.out
+    p = os.path.join(out, "repo", "ta", a.name + ".roa")
+    if a.remove:
+        if os.path.exists(p):
+            os.remove(p)
+    else:
+        state_p = os.path.join(out, "state.json")
+        state = json.load(open(state_p))
+        ta_key = load_key(os.path.join(out, "keys", "ta.der"))
+        ta = x509.load_der_x509_certificate(open(os.path.join(out, "repo", "ta.cer"), "rb").read())
+        pfx = []
+        for v in a.prefix:
+            net, _, mx = v.partition("-")
+            pfx.append((net, int(mx) if mx else None))
+        t = now()
+        state["serial"] += 1
+        k = newkey()
+        nb = t - dt.timedelta(minutes=5)
+        ee = ee_cert(ta_key, ta, state["serial"], k, nb, nb + dt.timedelta(days=a.ee_days),
+                     ip_blocks([n for n, _ in pfx]), None, BASE + "ta/" + a.name + ".roa")
+        obj = signed_object(OID_CT_ROA, roa_content(int(a.asn), pfx), ee, k, t)
+        open(p, "wb").write(obj)
+        state["ee"][a.name] = state["serial"]
+        json.dump(state, open(state_p, "w"))
+        print("%s %d bytes, EE serial %d" % (p, len(obj), state["serial"]))
+    cmd_repo(argparse.Namespace(out=out, revoke=None))
 
 
 def cbor_head(major, n):
@@ -440,8 +504,17 @@ def main():
     b.add_argument("--prefix", action="append", required=True)
     b.add_argument("--key", help="the gateway key, 66 hex characters")
     b.add_argument("--not-after", type=int, help="unix seconds (default: 30 days from now)")
+    o = sp.add_parser("roa")
+    o.add_argument("out")
+    o.add_argument("name")
+    o.add_argument("--as", dest="asn")
+    o.add_argument("--prefix", action="append")
+    o.add_argument("--remove", action="store_true")
+    o.add_argument("--ee-days", type=int, default=30, help="days the EE certificate lasts")
     a = p.parse_args()
-    {"repo": cmd_repo, "rsc": cmd_rsc, "binding": cmd_binding}[a.cmd](a)
+    if a.cmd == "roa" and not a.remove and (not a.asn or not a.prefix):
+        p.error("roa: --as and --prefix are required unless --remove")
+    {"repo": cmd_repo, "rsc": cmd_rsc, "binding": cmd_binding, "roa": cmd_roa}[a.cmd](a)
 
 
 if __name__ == "__main__":

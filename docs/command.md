@@ -35,6 +35,7 @@ make build      # bin/bvpc and bin/bvpc-engine
 | `verify` | anyone | checks carriers in files, or a host's answers, against headers |
 | `export static` | the owner | writes a static file for gateways that read one |
 | `export assertions` | anyone | writes an RFC 8416 file for a validator cache; grants by evidence kind 2 or 3 are left out |
+| `export bgp` | a border's operator | writes the FRR prefix list and network statements of what a border may announce to its upstream: grants by evidence kind 2 that check, for the border's AS number, never local space |
 | `evidence bind` | the owner | writes a binding for an RPKI Signed Checklist to list |
 | `evidence frame` | the owner | joins a binding and its RSC into a grant's kind 2 evidence |
 | `evidence check` | anyone | checks evidence against a grant's key, AS number and prefixes with the local validators |
@@ -427,6 +428,22 @@ validates any route that matches it, in whatever table the route sits.
 [stock-routers.md](stock-routers.md) describes the cache and the router
 that read this file.
 
+## export bgp
+
+```sh
+bvpc export bgp $NET -as 65536 -out bvpc-export.conf VALIDATORS
+```
+
+It writes the file a border's FRR applies (`vtysh -f`): a prefix list of
+the prefixes of each grant in force by evidence kind 2 whose AS number is
+`-as` and whose evidence every validator named accepts, outside
+`fc00::/7`, `fe80::/10` and `ff00::/8`, and a `network` statement for
+each. A grant left out is named on standard error with its reason.
+`-member KEY` reads only that member's grant; `-list` names the prefix
+list (`bvpc-export`). The validator flags are those of `evidence check`,
+and at least one is required. [border.md](border.md) describes the rules,
+the file, the border's own configuration and the rig.
+
 ## bvpc-engine
 
 `engine/cmd/bvpc-engine` is the Go overlay host with the engine's standard
@@ -449,3 +466,4 @@ BVPC_NETWORKS=tm_pt_<sheet txid>_1=/etc/bvpc/net.proof BVPC_STATE_DIR=/var/lib/b
 | `engine` (`TestPeering`) | two networks on two overlay hosts and the command alone: a route for a peer waits before the peer's record, is refused while the peer exports nothing or another prefix, and is signed once the peer's record, read through the lookup, opens it |
 | `engine` (`TestCommand`) | two overlay hosts and the command alone: create a network, grant two gateways, publish two routes, show, verify, export, withdraw, show again. `TestRouteBeforeGrant`: a host without the grant defers a route, and takes it once `submit` brings the grant |
 | `engine` (`TestRouters`, only with `BVPC_ROUTERS=1`) | the stock router rig of [stock-routers.md](stock-routers.md): FRR and StayRTR in network namespaces, fed from `export assertions` |
+| `engine` (`TestBorder`, only with `BVPC_BORDER=1`) | the border rig of [border.md](border.md): FRR announcing what `export bgp` lets it to an upstream that validates origin with Routinator against the lab trust anchor |
