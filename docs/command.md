@@ -175,7 +175,8 @@ payloads instead. Every flag and reason: [evidence.md](evidence.md).
 | `-timeout` | how long one validator may take (30 seconds) |
 
 A validator not named is not asked; with none named, kind 2 is refused
-(`no_validator`).
+(`no_validator`). Name both: every one named must accept, and with only
+one the command warns.
 
 ### A route record
 

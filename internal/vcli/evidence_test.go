@@ -90,3 +90,17 @@ func TestEvidenceCommands(t *testing.T) {
 	}
 	run(t, 2, "evidence", "check", "-kind", "3", "-evidence", bf, "-member", member, "-as", "64500", "-prefix", "2001:db8:100::/48")
 }
+
+func TestEvidenceCheckWarnsOneValidator(t *testing.T) {
+	dir := t.TempDir()
+	k := key(0x21)
+	ev := filepath.Join(dir, "ev")
+	if err := os.WriteFile(ev, []byte{0, 1, 0xa0, 0, 2, 0x30, 0}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut := run(t, 1, "evidence", "check", "-evidence", ev, "-member", hex.EncodeToString(k[:]), "-as", "64500",
+		"-prefix", "2001:db8:100::/48", "-routinator", filepath.Join(dir, "routinator"))
+	if !strings.Contains(errOut, "one validator configured") {
+		t.Fatalf("no warning: %s", errOut)
+	}
+}

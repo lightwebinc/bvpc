@@ -49,6 +49,7 @@ type rscSpec struct {
 	entries   []Entry
 	notBefore time.Time
 	notAfter  time.Time
+	alg       asn1.ObjectIdentifier // default SHA-256
 }
 
 func bitsOf(p netip.Prefix) asn1.BitString {
@@ -125,7 +126,11 @@ func makeRSC(t testing.TB, s rscSpec) []byte {
 				})
 			}
 		})
-		b.AddASN1(cbasn1.SEQUENCE, func(b *cryptobyte.Builder) { b.AddASN1ObjectIdentifier(oidSHA256) })
+		alg := oidSHA256
+		if s.alg != nil {
+			alg = s.alg
+		}
+		b.AddASN1(cbasn1.SEQUENCE, func(b *cryptobyte.Builder) { b.AddASN1ObjectIdentifier(alg) })
 		b.AddASN1(cbasn1.SEQUENCE, func(b *cryptobyte.Builder) {
 			for _, e := range s.entries {
 				b.AddASN1(cbasn1.SEQUENCE, func(b *cryptobyte.Builder) {
@@ -209,8 +214,8 @@ func TestAccept(t *testing.T) {
 	if err := c.Check(context.Background(), vrec.EvidenceAttestation, f.evidence(t), f.claim, t0); err != nil {
 		t.Fatal(err)
 	}
-	if a.Calls != 1 || b.Calls != 1 {
-		t.Fatalf("calls %d %d", a.Calls, b.Calls)
+	if a.Calls() != 1 || b.Calls() != 1 {
+		t.Fatalf("calls %d %d", a.Calls(), b.Calls())
 	}
 }
 
@@ -360,8 +365,8 @@ func TestCache(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if v.Calls != 1 {
-		t.Fatalf("calls %d, want 1", v.Calls)
+	if v.Calls() != 1 {
+		t.Fatalf("calls %d, want 1", v.Calls())
 	}
 	// Matching runs every time: the kept verdict never covers another claim.
 	other := f.claim
@@ -369,8 +374,8 @@ func TestCache(t *testing.T) {
 	if err := c.Check(context.Background(), vrec.EvidenceAttestation, ev, other, t0); Reason(err) != ReasonKey {
 		t.Fatalf("other claim: %v", err)
 	}
-	if err := check(t0.Add(10 * time.Minute)); err != nil || v.Calls != 2 {
-		t.Fatalf("after TTL: %v, %d calls", err, v.Calls)
+	if err := check(t0.Add(10 * time.Minute)); err != nil || v.Calls() != 2 {
+		t.Fatalf("after TTL: %v, %d calls", err, v.Calls())
 	}
 	// The verdict is never kept past the EE certificate's not-after.
 	k, _ := ParseKind2(ev)
@@ -396,24 +401,26 @@ func TestCache(t *testing.T) {
 
 	// A refusal is kept for RefusedTTL.
 	c.Forget()
-	v.Calls, v.Err = 0, &Refusal{Reason: ReasonRevoked, Err: errors.New("revoked")}
+	v.Reset()
+	v.Err = &Refusal{Reason: ReasonRevoked, Err: errors.New("revoked")}
 	_ = check(t0)
 	_ = check(t0.Add(30 * time.Second))
-	if v.Calls != 1 {
-		t.Fatalf("refusal: %d calls", v.Calls)
+	if v.Calls() != 1 {
+		t.Fatalf("refusal: %d calls", v.Calls())
 	}
 	v.Err = nil
-	if err := check(t0.Add(time.Minute)); err != nil || v.Calls != 2 {
-		t.Fatalf("after RefusedTTL: %v, %d calls", err, v.Calls)
+	if err := check(t0.Add(time.Minute)); err != nil || v.Calls() != 2 {
+		t.Fatalf("after RefusedTTL: %v, %d calls", err, v.Calls())
 	}
 
 	// Down is never kept.
 	c.Forget()
-	v.Calls, v.Err = 0, errors.New("down")
+	v.Reset()
+	v.Err = errors.New("down")
 	_ = check(t0)
 	v.Err = nil
-	if err := check(t0); err != nil || v.Calls != 2 {
-		t.Fatalf("down was kept: %v, %d calls", err, v.Calls)
+	if err := check(t0); err != nil || v.Calls() != 2 {
+		t.Fatalf("down was kept: %v, %d calls", err, v.Calls())
 	}
 
 	// A full cache drops what has expired, then everything.

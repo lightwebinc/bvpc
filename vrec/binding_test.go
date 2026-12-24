@@ -116,6 +116,20 @@ func TestAuthorizedEvidence(t *testing.T) {
 	}
 }
 
+func TestCoversKind(t *testing.T) {
+	g := vecGrant()
+	p := g.Prefixes[0].Prefix
+	if !g.Covers(p) {
+		t.Fatal("kind 1 does not cover its own prefix")
+	}
+	for _, k := range []uint8{EvidenceAttestation, EvidenceOrigin, EvidencePeering} {
+		g.Evidence = k
+		if g.Covers(p) {
+			t.Fatalf("kind %d covers on its own word", k)
+		}
+	}
+}
+
 func mustName(t *testing.T, r Record) Name {
 	t.Helper()
 	n, err := NameOf(r)

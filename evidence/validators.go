@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -255,8 +256,7 @@ func (r *RPKIClient) Validate(ctx context.Context, rsc, doc []byte) error {
 type Fake struct {
 	Label string
 	Err   error
-	// Calls counts the checks it was asked.
-	Calls int
+	calls atomic.Int64
 	// Delay, if set, waits that long or until the context ends.
 	Delay time.Duration
 }
@@ -269,9 +269,15 @@ func (f *Fake) Name() string {
 	return f.Label
 }
 
+// Calls counts the checks it was asked.
+func (f *Fake) Calls() int { return int(f.calls.Load()) }
+
+// Reset sets the count to zero.
+func (f *Fake) Reset() { f.calls.Store(0) }
+
 // Validate answers Err.
 func (f *Fake) Validate(ctx context.Context, _, _ []byte) error {
-	f.Calls++
+	f.calls.Add(1)
 	if f.Delay > 0 {
 		select {
 		case <-time.After(f.Delay):

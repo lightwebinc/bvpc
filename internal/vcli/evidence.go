@@ -190,13 +190,17 @@ func evidenceCheck(ctx context.Context, c *cmd, args []string) error {
 		return usagef("%v", err)
 	}
 	cl.Prefixes = ps
+	ck := vf.checker(uint8(*kind)) //nolint:gosec // 2 or 3
+	if *kind == 2 && len(ck.Validators) == 1 {
+		say(c.stderr, "bvpc: warning: one validator configured; a production checker asks both Routinator and rpki-client, and every one must accept\n")
+	}
 	var ev []byte
 	if *ef != "" {
 		if ev, err = readBinary(*ef); err != nil {
 			return err
 		}
 	}
-	if err := vf.checker(uint8(*kind)).Check(ctx, uint8(*kind), ev, cl, time.Now()); err != nil { //nolint:gosec // 2 or 3
+	if err := ck.Check(ctx, uint8(*kind), ev, cl, time.Now()); err != nil { //nolint:gosec // 2 or 3
 		say(c.stdout, "refuse %s\n", evidence.Reason(err))
 		return fmt.Errorf("%w: %w", errRefused, err)
 	}

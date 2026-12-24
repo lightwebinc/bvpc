@@ -284,17 +284,28 @@ type Checker struct {
 	// MaxEntries bounds the verdict cache (DefaultMaxEntries).
 	MaxEntries int
 
-	mu      sync.Mutex
-	cache   map[[32]byte]verdict
-	vrps    []VRP
-	vrpsAt  time.Time
-	vrpsSet bool
+	// Context is the context VerifyGrant runs under (none: background).
+	Context context.Context
+
+	mu       sync.Mutex
+	cache    map[[32]byte]verdict
+	inflight map[[32]byte]*flight
+	vrps     []VRP
+	vrpsAt   time.Time
+	vrpsSet  bool
 }
 
-// verdict is the validators' answer on one evidence, kept until until.
+// verdict is the validators' answer on one evidence, made at at and kept
+// until until.
 type verdict struct {
-	err   error // nil: every validator accepted
-	until time.Time
+	err       error // nil: every validator accepted
+	until, at time.Time
+}
+
+// flight is a check of one evidence under way.
+type flight struct {
+	done chan struct{}
+	err  error
 }
 
 func orDur(d, def time.Duration) time.Duration {
@@ -304,12 +315,26 @@ func orDur(d, def time.Duration) time.Duration {
 	return def
 }
 
-// VerifyGrant checks a grant's evidence at now (vrec.GrantVerifier).
+// VerifyGrant checks a grant's evidence at now (vrec.GrantVerifier),
+// under c.Context (none: a background context), bounded overall by
+// Timeout for each validator plus one for the ROA payloads.
 func (c *Checker) VerifyGrant(g *vrec.Grant, now time.Time) error {
+	ctx := c.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, orDur(c.Timeout, DefaultTimeout)*time.Duration(len(c.Validators)+1))
+	defer cancel()
+	return c.VerifyGrantContext(ctx, g, now)
+}
+
+// VerifyGrantContext is VerifyGrant under the caller's context: a context
+// that ends refuses (validator_down), never accepts.
+func (c *Checker) VerifyGrantContext(ctx context.Context, g *vrec.Grant, now time.Time) error {
 	if g == nil {
 		return refuse(ReasonForm, "no grant")
 	}
-	return c.Check(context.Background(), g.Evidence, g.EvidenceData, ClaimOf(g), now)
+	return c.Check(ctx, g.Evidence, g.EvidenceData, ClaimOf(g), now)
 }
 
 // Check checks evidence of a kind against a claim at now.
@@ -337,11 +362,37 @@ func (c *Checker) checkRSC(ctx context.Context, ev []byte, cl Claim, now time.Ti
 	if len(c.Validators) == 0 {
 		return refuse(ReasonNoValidator, "no RPKI validator is configured")
 	}
+	// The key is the whole evidence: binding and RSC.
 	key := sha256.Sum256(ev)
 	if v, ok := c.cached(key, now); ok {
 		return v
 	}
+	// One check of one evidence at a time: a second caller waits for the
+	// first one's verdict instead of running the validators again.
+	c.mu.Lock()
+	if f, ok := c.inflight[key]; ok {
+		c.mu.Unlock()
+		select {
+		case <-f.done:
+			return f.err
+		case <-ctx.Done():
+			return refuse(ReasonValidatorDown, "waiting for a check of the same evidence: %w", ctx.Err())
+		}
+	}
+	if c.inflight == nil {
+		c.inflight = map[[32]byte]*flight{}
+	}
+	f := &flight{done: make(chan struct{})}
+	c.inflight[key] = f
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		delete(c.inflight, key)
+		c.mu.Unlock()
+		close(f.done)
+	}()
 	err = c.validate(ctx, k)
+	f.err = err
 	if Reason(err) == ReasonValidatorDown {
 		return err
 	}
@@ -353,7 +404,7 @@ func (c *Checker) checkRSC(ctx context.Context, ev []byte, cl Claim, now time.Ti
 	if exp := k.Expiry(); exp.Before(until) {
 		until = exp
 	}
-	c.keep(key, verdict{err: err, until: until}, now)
+	c.keep(key, verdict{err: err, until: until, at: now}, now)
 	return err
 }
 
@@ -416,8 +467,26 @@ func (c *Checker) keep(key [32]byte, v verdict, now time.Time) {
 				delete(c.cache, k)
 			}
 		}
-		if len(c.cache) >= limit {
-			clear(c.cache)
+		// Then refusals, so a flood of evidence that does not check
+		// cannot push out what was accepted.
+		for k, e := range c.cache {
+			if len(c.cache) < limit {
+				break
+			}
+			if e.err != nil {
+				delete(c.cache, k)
+			}
+		}
+		// Then the oldest.
+		for len(c.cache) >= limit {
+			var oldest [32]byte
+			first := true
+			for k, e := range c.cache {
+				if first || e.at.Before(c.cache[oldest].at) {
+					oldest, first = k, false
+				}
+			}
+			delete(c.cache, oldest)
 		}
 	}
 	c.cache[key] = v

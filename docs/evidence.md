@@ -84,6 +84,10 @@ the path to a trust anchor, revocation included.
 
 Both run on the host, beside the gateway, against the same trust anchors.
 Routinator is asked first; rpki-client is the second, independent check.
+A production checker configures both: every configured validator must
+accept, so two independent implementations must agree before a grant
+gives authority. One validator is for tests and the lab only;
+`bvpc evidence check` warns when it is given one.
 
 | Validator | Command | Accepted only when |
 |---|---|---|
@@ -116,8 +120,17 @@ grant, key, AS number or prefix.
 | refused by a validator | now plus `RefusedTTL` (1 minute by default); the same two expiries |
 | `validator_down` | not kept |
 
-At most `MaxEntries` verdicts (4,096 by default) are kept; when full,
-expired ones are dropped, then all. `Forget` drops every one.
+At most `MaxEntries` verdicts (4,096 by default) are kept. When full,
+expired ones are dropped first, then refusals, then the oldest, so a flood
+of evidence that does not check cannot push out accepted verdicts.
+Concurrent checks of the same evidence run the validators once; the
+others wait for that verdict (or for their own context). `Forget` drops
+every verdict.
+
+`VerifyGrant` runs under `Checker.Context` (none: a background context),
+bounded overall by `Timeout` for each validator plus one;
+`VerifyGrantContext` takes the caller's context. A context that ends is
+`validator_down`.
 
 ## Kind 3: origin validation
 
