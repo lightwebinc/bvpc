@@ -153,6 +153,10 @@ type Context struct {
 	// bound, and Next is the cursor to ask again with.
 	More bool   `json:"more,omitempty"`
 	Next string `json:"next,omitempty"`
+	// Top, on the last record of an answer, is the host's mark when the
+	// read began. The read answers nothing marked after it, so a later
+	// QChanges after Top misses nothing that changed during the read.
+	Top uint64 `json:"top,omitempty"`
 }
 
 // Item is one record of an answer: its stamp proof (the carrier, its sheet
@@ -250,8 +254,9 @@ func (c *Client) Ask(ctx context.Context, base string, q Question) ([]Item, erro
 
 // Pages asks one host a question page after page and hands each page to
 // each as it arrives, so the caller holds one page at a time. It returns
-// the highest mark seen and the host's identifier (q's own when nothing
-// came). An error of each stops it and is returned. A host that fails
+// the mark to read changes from next (the host's mark when the read
+// began, or the highest mark seen when the host gives none) and the
+// host's identifier (q's own when nothing came). An error of each stops it and is returned. A host that fails
 // after its first page, or answers more than MaxPages pages, is an error
 // that wraps ErrIncomplete: the pages before it were handed over.
 func (c *Client) Pages(ctx context.Context, base string, q Question, each func([]Item) error) (Context, error) {
@@ -276,6 +281,7 @@ func (c *Client) Pages(ctx context.Context, base string, q Question, each func([
 		}
 		end := items[len(items)-1].Context
 		last.Host = end.Host
+		last.Mark = max(last.Mark, end.Top)
 		if err := each(items); err != nil {
 			return last, err
 		}
