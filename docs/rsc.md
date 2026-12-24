@@ -1,7 +1,7 @@
 # A lab trust anchor and RPKI Signed Checklists
 
 Evidence kind 2 binds a gateway key to an AS number and prefixes: the
-binding is a small CBOR object, and an RPKI Signed Checklist (RSC, RFC
+binding is a small CBOR object ([evidence.md](evidence.md)), and an RPKI Signed Checklist (RSC, RFC
 9323) lists its SHA-256 without a file name. This page records the lab
 trust anchor that signs such RSCs, how two independent validators check
 them, and what each one needs. The trial is `make rsc`
@@ -67,7 +67,10 @@ proof of concept checks the same objects as an optional third verifier
 | EE certificate revoked on the CRL | refuse | refuse: revoked | refuse: revoked |
 
 An RSC with an RSA 2048 EE certificate, one AS, one prefix and one entry is
-1551 bytes; the sample binding is 69 bytes.
+1551 bytes; the sample binding is 70 bytes.
+
+The binding's format, the evidence it travels in, and the package that
+checks it with both validators: [evidence.md](evidence.md).
 
 ## What RFC 9323 says that this relies on
 

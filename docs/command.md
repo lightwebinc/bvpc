@@ -34,7 +34,10 @@ make build      # bin/bvpc and bin/bvpc-engine
 | `show` | anyone | asks hosts and prints the records in force, waiting routes and what differs between hosts |
 | `verify` | anyone | checks carriers in files, or a host's answers, against headers |
 | `export static` | the owner | writes a static file for gateways that read one |
-| `export assertions` | anyone | writes an RFC 8416 file for a validator cache |
+| `export assertions` | anyone | writes an RFC 8416 file for a validator cache; grants by evidence kind 2 or 3 are left out |
+| `evidence bind` | the owner | writes a binding for an RPKI Signed Checklist to list |
+| `evidence frame` | the owner | joins a binding and its RSC into a grant's kind 2 evidence |
+| `evidence check` | anyone | checks evidence against a grant's key, AS number and prefixes with the local validators |
 
 Each command prints its flags with `-h`. The exit code is 0, 1 for a
 failure and 2 for a command line the command does not read.
@@ -137,10 +140,43 @@ bvpc grant withdraw -home /srv/homes/owner $NET -member <key>
 | `-role` | `member`, or `border` for a gateway that also carries between two peered networks |
 | `-as` | the member's AS number, for stock routers. Only a private one is taken (64512 to 65534, 4200000000 to 4294967294). The site chooses it, and gateways of one site need different ones |
 | `-site` | the site the member's gateway belongs to, 1 to 32 bytes. It is the one site the member's routes may name. Without it the grant names no site, and the member's routes name none |
+| `-evidence-kind` | 1 (the default), the owner's word; 2, a binding and its RPKI Signed Checklist, given in `-evidence`; 3, origin validation of `-as` and the prefixes. With 2 or 3, `-as` is required and is the AS number the evidence binds, public or private ([evidence.md](evidence.md)) |
+| `-evidence` | with kind 2 only: the evidence bytes `bvpc evidence frame` writes, a file of bytes or hex. The command reads them and holds them to the grant (key, AS number, prefixes, digest listed, resources, dates) before it signs; the validators' verdict is each holder's to ask |
 
 The grant carries the site, so the owner decides which gateways serve one
 site. A grant issued again without `-site` names no site from then on, and
 a route that still names one waits until it is published again.
+
+### Evidence for a grant
+
+```sh
+bvpc evidence bind  -member <key> -as 64500 -prefix 2001:db8:100::/40 -not-after 2027-06-30T00:00:00Z -out binding.cbor
+bvpc evidence frame -binding binding.cbor -rsc binding.sig -out evidence.bin
+bvpc evidence check -evidence evidence.bin -member <key> -as 64500 -prefix 2001:db8:100::/48,64 \
+  -routinator routinator -routinator-tals tals -routinator-cache rt-cache \
+  -rpki-client rpki-client -rpki-client-tal tals/lab.tal -rpki-client-cache rc-cache
+```
+
+`bind` writes the binding and prints its SHA-256; the holder of the AS
+number and prefixes signs an RSC that lists that digest with no file name.
+`frame` joins the binding and the RSC into a grant's kind 2 evidence.
+`check` makes the check a holder makes, against the validators named, and
+prints `accept` or `refuse REASON` (exit 1). None of the three needs a
+network or a home. `-kind 3` checks origin validation against Routinator's
+payloads instead. Every flag and reason: [evidence.md](evidence.md).
+
+| Flag | Meaning |
+|---|---|
+| `-routinator`, `-routinator-tals`, `-routinator-cache` | the Routinator binary, a directory of TALs (its bundled RIR TALs are left out), its cache |
+| `-routinator-arg` | one more global option for Routinator; give it once for each |
+| `-routinator-update` | let Routinator update its cache during the check (default: `-n`) |
+| `-rpki-client`, `-rpki-client-tal`, `-rpki-client-cache` | the rpki-client binary, a TAL file (once for each), its cache from an earlier sync |
+| `-rpki-client-arg` | one more option for rpki-client; give it once for each |
+| `-timeout` | how long one validator may take (30 seconds) |
+
+A validator not named is not asked; with none named, kind 2 is refused
+(`no_validator`). Name both: every one named must accept, and with only
+one the command warns.
 
 ### A route record
 

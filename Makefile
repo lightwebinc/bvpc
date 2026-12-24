@@ -66,7 +66,9 @@ routers:
 	test/routers/run.sh $(DIR)
 
 # The RSC lab trial: a lab trust anchor, an RSC over a binding, checked by
-# Routinator and rpki-client (docs/rsc.md). Needs those tools; not part of
-# `make test`.
+# Routinator and rpki-client (docs/rsc.md); then the evidence package's live
+# test, each refusal end to end through both (docs/evidence.md). Needs those
+# tools; `make test` skips the live test where they are missing.
 rsc:
 	test/rsc/run.sh
+	$(GO) test -count=1 -run '^TestLive$$' -v ./evidence

@@ -2,6 +2,7 @@ package vrec
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -34,6 +35,17 @@ type State struct {
 	// those of other networks that name Network, each checked under its
 	// own network and owner.
 	Peerings map[Name]*Peering
+	// Evidence checks a grant by evidence kind 2 or 3 (package evidence).
+	// With none, such a grant gives no authority: Authorized refuses it
+	// by ErrEvidence, never accepts it.
+	Evidence GrantVerifier
+}
+
+// GrantVerifier checks the evidence of a grant by kind 2 or 3 at now: nil
+// is accept, anything else refuse. An error that reports Temporary() true
+// (a validator that did not answer) is refused for now.
+type GrantVerifier interface {
+	VerifyGrant(g *Grant, now time.Time) error
 }
 
 // grant is the grant held for a member of this network, or nil. A record
@@ -164,6 +176,9 @@ func Check(env []byte, s *State) (*Checked, error) {
 // or a border gateway, and every prefix lies inside one of its prefixes, no
 // longer than that prefix's maximum length. Otherwise ErrAuthority.
 //
+// By a grant by evidence kind 2 or 3: as by kind 1, and s.Evidence
+// accepts the grant's evidence. No s.Evidence, or a refusal: ErrEvidence.
+//
 // By either: the route's site is the site that grant names, or neither
 // names one. Otherwise ErrSite. A member whose prefixes overlap another's
 // cannot name itself into the other's site.
@@ -196,9 +211,12 @@ func Authorized(r *Route, s *State) error {
 	}
 	if name.Authority == EvidenceGrant {
 		for _, p := range r.Prefixes {
-			if g == nil || !g.Covers(p.Prefix) {
+			if g == nil || !g.reaches(p.Prefix) || (g.Evidence != EvidenceGrant && g.Evidence != EvidenceAttestation && g.Evidence != EvidenceOrigin) {
 				return fmt.Errorf("%w: no live grant gives %x the prefix %v", ErrAuthority, r.Gateway[:8], p.Prefix)
 			}
+		}
+		if err := s.evidence(g); err != nil {
+			return err
 		}
 		return siteOf(r, g)
 	}
@@ -223,6 +241,36 @@ func Authorized(r *Route, s *State) error {
 		}
 	}
 	return siteOf(r, g)
+}
+
+// evidence checks the evidence of a grant by kind 2 or 3; kind 1 needs
+// none.
+func (s *State) evidence(g *Grant) error {
+	if g.Evidence == EvidenceGrant {
+		return nil
+	}
+	if s.Evidence == nil {
+		return &evidenceError{err: fmt.Errorf("%w: the grant to %x is by evidence kind %d and no evidence verifier is configured", ErrEvidence, g.Member[:8], g.Evidence)}
+	}
+	if err := s.Evidence.VerifyGrant(g, s.Now); err != nil {
+		return &evidenceError{err: fmt.Errorf("%w: the grant to %x, kind %d: %w", ErrEvidence, g.Member[:8], g.Evidence, err), temporary: temporary(err)}
+	}
+	return nil
+}
+
+// evidenceError carries whether a verifier's refusal may pass later.
+type evidenceError struct {
+	err       error
+	temporary bool
+}
+
+func (e *evidenceError) Error() string   { return e.err.Error() }
+func (e *evidenceError) Unwrap() error   { return e.err }
+func (e *evidenceError) Temporary() bool { return e.temporary }
+
+func temporary(err error) bool {
+	var t interface{ Temporary() bool }
+	return errors.As(err, &t) && t.Temporary()
 }
 
 // siteOf holds a route record to the site of the grant that authorizes it:

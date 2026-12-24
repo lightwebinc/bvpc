@@ -161,8 +161,8 @@ const (
 
 	// Evidence kinds of prefix authority.
 	EvidenceGrant       uint8 = 1 // a member grant signed by the network's owner
-	EvidenceAttestation uint8 = 2 // a registry attestation; gives nothing today
-	EvidenceOrigin      uint8 = 3 // a route origin authorization; gives nothing today
+	EvidenceAttestation uint8 = 2 // a binding listed by an RPKI Signed Checklist; gives authority only through a State's Evidence
+	EvidenceOrigin      uint8 = 3 // origin validation against validated ROA payloads; likewise
 	EvidencePeering     uint8 = 4 // the two peering records of two networks
 
 	// Locator transports.
@@ -220,6 +220,9 @@ var (
 	// ErrExport is a destination across a border that the far network's
 	// export list does not open: outside the list, or the list is empty.
 	ErrExport = errors.New("vrec: a destination the peer does not export")
+	// ErrEvidence is a grant by evidence kind 2 or 3 that gives no
+	// authority: no verifier is configured, or the verifier refused it.
+	ErrEvidence = errors.New("vrec: grant evidence that does not check")
 )
 
 // Prefix is one prefix of either family. MaxLen is read in a grant and in
@@ -451,11 +454,18 @@ func inside(ps []Prefix, p netip.Prefix) bool {
 }
 
 // Covers reports whether the grant gives its member authority over a
-// prefix: an owner's grant to a gateway or a border gateway, with the
-// prefix inside one of the grant's and no longer than that one's maximum
-// length.
+// prefix on its own word: an owner's grant (evidence kind 1) to a gateway
+// or a border gateway, with the prefix inside one of the grant's and no
+// longer than that one's maximum length. A grant by evidence kind 2 or 3
+// covers nothing here; Authorized takes it only through a State's
+// Evidence.
 func (g *Grant) Covers(p netip.Prefix) bool {
-	if (g.Role != RoleGateway && g.Role != RoleBorder) || g.Evidence != EvidenceGrant {
+	return g.Evidence == EvidenceGrant && g.reaches(p)
+}
+
+// reaches is Covers without the evidence kind.
+func (g *Grant) reaches(p netip.Prefix) bool {
+	if g.Role != RoleGateway && g.Role != RoleBorder {
 		return false
 	}
 	return inside(g.Prefixes, p)

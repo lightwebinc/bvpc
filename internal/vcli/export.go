@@ -47,6 +47,12 @@ func assertions(network [32]byte, grants []*vrec.Grant) (file []byte, skipped []
 			skipped = append(skipped, fmt.Sprintf("grant to %x (sequence %d) has no AS number", g.Member, g.Sequence))
 			continue
 		}
+		if g.Evidence != vrec.EvidenceGrant {
+			// Its AS number is the registry's; the RPKI already says what it
+			// may originate. A local assertion would let the grant speak for it.
+			skipped = append(skipped, fmt.Sprintf("grant to %x (sequence %d) is by evidence kind %d: not asserted locally", g.Member, g.Sequence, g.Evidence))
+			continue
+		}
 		for _, p := range g.Prefixes {
 			s.LocallyAddedAssertions.PrefixAssertions = append(s.LocallyAddedAssertions.PrefixAssertions, assertion{
 				ASN: g.AS, Prefix: p.String(), MaxPrefixLength: p.MaxLen,

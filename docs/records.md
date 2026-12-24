@@ -66,15 +66,35 @@ so anyone computes it from the signer's identity key.
 | 2 | member | 33-byte key, valid |
 | 3 | prefixes | list of 1 to 64 prefixes, each with a maximum length |
 | 4 | role | 1 gateway, 2 border gateway: a gateway that may also carry between two peered networks |
-| 5 | evidence kind | 1 the owner's grant; 2 a registry attestation and 3 a route origin authorization are named and give nothing |
-| 6 | evidence | bytes, 0 to 4096; empty for kind 1 |
-| 7 | AS number | optional, 32 bits |
+| 5 | evidence kind | 1 the owner's grant; 2 a binding and its RPKI Signed Checklist; 3 origin validation ([evidence.md](evidence.md)) |
+| 6 | evidence | bytes, 0 to 4096; empty for kind 1; for kind 2 the framed binding and RSC; not read for kind 3 |
+| 7 | AS number | optional, 32 bits; for kinds 2 and 3 the AS number the evidence binds |
 | 8 | expiry | Unix seconds, 1 or more |
 | 9 | sequence | 1 or more |
 | 10 | site | optional, 1 to 32 bytes: the site the member's gateway belongs to |
 
 A grant gives prefix authority when its role is 1 or 2 and its evidence
-kind is 1.
+kind is 1, or 2 or 3 and the holder's checker accepts its evidence
+(`State.Evidence`, package `evidence`, [evidence.md](evidence.md)). A
+holder with no checker refuses a grant by kind 2 or 3; none ever takes
+one unchecked.
+
+## Binding
+
+The digital object an RSC lists for evidence kind 2, signed by no one;
+[evidence.md](evidence.md) has the evidence it travels in and its check.
+
+| Key | Field | Form |
+|---|---|---|
+| 0 | magic | `gwb` `0x01` |
+| 1 | version | 1 |
+| 2 | gateway key | 33-byte key, valid |
+| 3 | AS number | 1 to 4294967295 |
+| 4 | prefixes | list of 1 to 64 prefixes, no maximum length |
+| 5 | not-after | Unix seconds, 1 or more |
+
+No other key is read: a binding with one is refused, in the binding or in
+a prefix. The version is the binding's seam.
 
 The grant carries the site. A route record names its site in its own key
 6, and that value is used only when it is the site of the gateway's
@@ -338,7 +358,8 @@ has expired (`ErrAuthority`).
 
 | Authority kind | Passes when | Refused as |
 |---|---|---|
-| 1 | the grant held for this gateway has not expired, is by evidence kind 1 with role 1 or 2, and every prefix lies inside one of its prefixes, no longer than that prefix's maximum length | `ErrAuthority` |
+| 1 | the grant held for this gateway has not expired, is by evidence kind 1, 2 or 3 with role 1 or 2, and every prefix lies inside one of its prefixes, no longer than that prefix's maximum length | `ErrAuthority` |
+| 1 | then, for a grant by kind 2 or 3: `State.Evidence` is set and accepts the grant's evidence ([evidence.md](evidence.md)) | `ErrEvidence` |
 | 4 | the grant held for this gateway has not expired and is by evidence kind 1 with role 2; the holder has this network's peering record for the peer and the peer's record for this network, neither expired, both naming this gateway as a border; and every prefix lies inside the import list of this network's record, no longer than its maximum length | `ErrPeering` |
 | 4 | then: every prefix lies inside the export list of the peer's record, no longer than its maximum length. A peer's record with no export list fails this for every prefix | `ErrExport` |
 | 1 and 4 | last: the route's site is the site of that grant, or neither names one | `ErrSite` |
@@ -408,6 +429,19 @@ It also writes records a reader refuses, as `refuse-*`:
 | `refuse-transit-evidence-grant` | an AS number by evidence kind 1, a grant | `ErrField`, by the decoder |
 | `refuse-transit-no-relation` | a relation list that is given and empty | bcommon `record` `ErrList`, by the decoder |
 | `refuse-transit-signer` | the transit record signed by the owner key of the route vectors, not the station it names | `ErrSigner`, by `Check` |
+
+Bindings travel in no envelope; each is one file, `NAME.hex`:
+
+| Vector | What | As |
+|---|---|---|
+| `binding` | the first gateway's key, AS 64500, `192.0.2.0/24` and `2001:db8:100::/40` | read and written back |
+| `binding-one` | AS 65551 and `2001:db8::/32` | read and written back |
+| `refuse-binding-version` | version 2 | bcommon `record` `ErrRange` |
+| `refuse-binding-as-zero` | AS number 0 | bcommon `record` `ErrRange` |
+| `refuse-binding-key` | a key 6 | `ErrField` |
+| `refuse-binding-maxlen` | a prefix with a maximum length | `ErrField` |
+| `refuse-binding-magic` | a grant's magic | bcommon `record` `ErrMagic` |
+| `refuse-binding-order` | the prefixes out of order | bcommon `record` `ErrList` |
 
 The four `refuse-route-site*`, `refuse-route-export` and
 `refuse-route-closed` vectors are well formed and signed: `Check` takes

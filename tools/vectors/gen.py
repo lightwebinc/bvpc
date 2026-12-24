@@ -452,6 +452,31 @@ VECTORS = [
 ]
 
 
+def binding(version=1, asn=64500, prefixes=None, extra=None, magic=b"gwb\x01"):
+    """An evidence kind 2 binding: the gateway key may use the AS number and
+    the prefixes until the not-after. An RSC lists its SHA-256 unnamed."""
+    m = {0: bs(magic), 1: u(version), 2: bs(PUB_A), 3: u(asn),
+         4: aset(prefixes or [prefix("2001:db8:100::/40"), prefix("192.0.2.0/24")]),
+         5: u(EXPIRY)}
+    m.update(extra or {})
+    return mp(m)
+
+
+# name, bytes: bindings, which travel in no envelope.
+BINDINGS = [
+    ("binding", binding()),
+    ("binding-one", binding(asn=65551, prefixes=[prefix("2001:db8::/32")])),
+    # Refused by form.
+    ("refuse-binding-version", binding(version=2)),
+    ("refuse-binding-as-zero", binding(asn=0)),
+    ("refuse-binding-key", binding(extra={6: u(1)})),
+    ("refuse-binding-maxlen", binding(prefixes=[prefix("2001:db8:100::/40", 48)])),
+    ("refuse-binding-magic", binding(magic=b"gwg\x01")),
+    ("refuse-binding-order", mp({0: bs(b"gwb\x01"), 1: u(1), 2: bs(PUB_A), 3: u(64500),
+                                4: arr([prefix("2001:db8:100::/40"), prefix("192.0.2.0/24")]), 5: u(EXPIRY)})),
+]
+
+
 def selftest():
     # RFC 6979 has no secp256k1 vector; this one is widely published:
     # key 1, message "Satoshi Nakamoto".
@@ -480,6 +505,19 @@ def main(argv):
                 with open(full, "w", encoding="ascii") as f:
                     f.write(text)
             print(f"{path}\t{len(data)} bytes")
+    for name, data in BINDINGS:
+        path = name + ".hex"
+        full = os.path.join(args[0], path)
+        text = data.hex() + "\n"
+        if check:
+            with open(full, encoding="ascii") as f:
+                if f.read() != text:
+                    print("differs:", path)
+                    bad += 1
+        else:
+            with open(full, "w", encoding="ascii") as f:
+                f.write(text)
+        print(f"{path}\t{len(data)} bytes")
     sys.exit(1 if bad else 0)
 
 

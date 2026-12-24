@@ -11,7 +11,9 @@ Usage:
   mkrsc.py repo   OUT [--revoke NAME ...]   trust anchor, CRL, manifest, TAL
   mkrsc.py rsc    OUT NAME FILE --as A[-B] ... --prefix P ... [--ee-as ..]
                                            [--ee-prefix ..] [--named]
-  mkrsc.py binding OUT/FILE --as N --prefix P   a sample binding (CBOR)
+                                           [--ee-from DAYS] [--ee-days DAYS]
+  mkrsc.py binding OUT/FILE --as N --prefix P ... [--key HEX] [--not-after UNIX]
+                                           a binding (deterministic CBOR)
 
 Needs python3-cryptography. DER for CMS and the RPKI eContent is written
 here by hand, so no patched OpenSSL is needed.
@@ -356,7 +358,8 @@ def cmd_rsc(a):
     t = now()
     state["serial"] += 1
     k = newkey()  # one key pair per RSC (RFC 9323 section 2.1)
-    ee = ee_cert(ta_key, ta, state["serial"], k, t - dt.timedelta(minutes=5), t + dt.timedelta(days=30),
+    nb = t + dt.timedelta(days=a.ee_from) - dt.timedelta(minutes=5)
+    ee = ee_cert(ta_key, ta, state["serial"], k, nb, nb + dt.timedelta(days=a.ee_days),
                  ip_blocks(ee_pfx) if ee_pfx else None, as_ids(ee_as) if ee_as else None, None)
     digests, names = [], []
     for f in a.files:
@@ -379,21 +382,36 @@ def cbor_head(major, n):
     raise ValueError(n)
 
 
+def cbor_prefix(net):
+    """A prefix as a route record writes it: {1: family, 2: the prefix's
+    bytes, 3: its length}."""
+    raw = net.network_address.packed[: (net.prefixlen + 7) // 8]
+    return (cbor_head(5, 3)
+            + cbor_head(0, 1) + cbor_head(0, 1 if net.version == 4 else 2)
+            + cbor_head(0, 2) + cbor_head(2, len(raw)) + raw
+            + cbor_head(0, 3) + cbor_head(0, net.prefixlen))
+
+
 def cmd_binding(a):
-    """A sample binding, deterministic CBOR (RFC 8949 section 4.2.1):
-    {1: version, 2: gateway key, 3: AS number, 4: [prefix bytes], 5: not-after}.
-    The prefix form here (16 address bytes then the length) is a sample;
-    the binding's own format is owned by the evidence package."""
-    key = ec.generate_private_key(ec.SECP256K1()).public_key().public_bytes(
-        serialization.Encoding.X962, serialization.PublicFormat.CompressedPoint)
-    nets = [ipaddress.ip_network(p) for p in a.prefix]
-    pf = b"".join(cbor_head(2, 17) + n.network_address.packed + bytes([n.prefixlen]) for n in nets)
-    na = int((now() + dt.timedelta(days=30)).timestamp())
-    m = (cbor_head(5, 5)
+    """A binding, deterministic CBOR (RFC 8949 section 4.2.1), as bvpc's
+    vrec.Binding writes it (docs/evidence.md):
+    {0: "gwb\x01", 1: version 1, 2: gateway key, 3: AS number,
+     4: [prefixes, ascending encodings], 5: not-after}.
+    With no --key, a key made here and thrown away."""
+    if a.key:
+        key = bytes.fromhex(a.key)
+    else:
+        key = ec.generate_private_key(ec.SECP256K1()).public_key().public_bytes(
+            serialization.Encoding.X962, serialization.PublicFormat.CompressedPoint)
+    pf = sorted(cbor_prefix(ipaddress.ip_network(p)) for p in a.prefix)
+    na = a.not_after or int((now() + dt.timedelta(days=30)).timestamp())
+    magic = b"gwb\x01"
+    m = (cbor_head(5, 6)
+         + cbor_head(0, 0) + cbor_head(2, len(magic)) + magic
          + cbor_head(0, 1) + cbor_head(0, 1)
          + cbor_head(0, 2) + cbor_head(2, len(key)) + key
          + cbor_head(0, 3) + cbor_head(0, int(a.asn))
-         + cbor_head(0, 4) + cbor_head(4, len(nets)) + pf
+         + cbor_head(0, 4) + cbor_head(4, len(pf)) + b"".join(pf)
          + cbor_head(0, 5) + cbor_head(0, na))
     open(a.path, "wb").write(m)
     print("%s %d bytes sha256 %s" % (a.path, len(m), hashlib.sha256(m).hexdigest()))
@@ -414,10 +432,14 @@ def main():
     s.add_argument("--ee-as", action="append")
     s.add_argument("--ee-prefix", action="append")
     s.add_argument("--named", action="store_true")
+    s.add_argument("--ee-from", type=int, default=0, help="days from now the EE certificate starts")
+    s.add_argument("--ee-days", type=int, default=30, help="days the EE certificate lasts")
     b = sp.add_parser("binding")
     b.add_argument("path")
     b.add_argument("--as", dest="asn", required=True)
     b.add_argument("--prefix", action="append", required=True)
+    b.add_argument("--key", help="the gateway key, 66 hex characters")
+    b.add_argument("--not-after", type=int, help="unix seconds (default: 30 days from now)")
     a = p.parse_args()
     {"repo": cmd_repo, "rsc": cmd_rsc, "binding": cmd_binding}[a.cmd](a)
 
