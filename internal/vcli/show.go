@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"sort"
 	"strings"
 
@@ -126,9 +125,9 @@ func showCmd(ctx context.Context, c *cmd, args []string) error {
 	for _, name := range sorted(all) {
 		k := all.Names[name]
 		switch {
-		case k.Withdrawn:
+		case k.Withdrawn && vrec.ExpiryOf(k.Record) <= 1:
 			sections["withdrawn"] = append(sections["withdrawn"], k)
-		case !vrec.Live(k.Record, all.At):
+		case k.Withdrawn || !vrec.Live(k.Record, all.At):
 			sections["expired"] = append(sections["expired"], k)
 		case k.Waiting:
 			sections["waiting"] = append(sections["waiting"], k)
@@ -257,6 +256,7 @@ func verifyCmd(ctx context.Context, c *cmd, args []string) error {
 	if len(n.hosts) > 0 {
 		// Each host alone, so that a record one host is behind on is not
 		// counted against it as a refusal.
+		each := map[string]*vlook.View{}
 		for _, base := range n.hosts {
 			v, err := n.view(ctx, []string{base})
 			if err != nil {
@@ -264,6 +264,7 @@ func verifyCmd(ctx context.Context, c *cmd, args []string) error {
 				bad++
 				continue
 			}
+			each[base] = v
 			rep := v.Hosts[0]
 			if rep.Incomplete {
 				say(c.stdout, "refused %s: its answer stopped early: %v\n", base, rep.Err)
@@ -283,6 +284,17 @@ func verifyCmd(ctx context.Context, c *cmd, args []string) error {
 		}
 		if view, err = n.view(ctx, n.hosts); err != nil {
 			return err
+		}
+		// Hosts against each other: two records under one sequence, and a
+		// host that lacks what another holds.
+		for _, cf := range view.Conflicts {
+			say(c.stdout, "conflict %s: the %s at sequence %d is another record (%x) than the one another host answers (%x)\n",
+				cf.Host, nameText(cf.Name), cf.Sequence, cf.Other[:8], cf.Kept[:8])
+			bad++
+		}
+		for _, d := range differences(view, each, n.hosts) {
+			say(c.stdout, "behind %s\n", d)
+			bad++
 		}
 	}
 	h := newHolder(view)
@@ -333,6 +345,7 @@ func exportStatic(ctx context.Context, c *cmd, args []string) error {
 	c.fs.StringVar(&c.out, "out", "", "where the static file is written (required)")
 	c.fs.DurationVar(&c.life, "lifetime", ownerLife, "how long the file lives")
 	c.fs.Uint64Var(&c.seq, "sequence", 0, "the file's sequence (0 = one above the last this home signed)")
+	c.fs.BoolVar(&c.partial, "partial", false, partialUsage)
 	if err := c.parse(args); err != nil {
 		return err
 	}
@@ -351,13 +364,29 @@ func exportStatic(ctx context.Context, c *cmd, args []string) error {
 	if h.id != *n.owner {
 		return fmt.Errorf("this home's identity %x is not the network's owner %x: a gateway takes a static file only from the owner", h.id, *n.owner)
 	}
-	view, err := n.view(ctx, n.hosts)
+	view, err := c.exportView(ctx, n)
 	if err != nil {
 		return err
+	}
+	// The hosts are behind what this owner signed: a grant it issued or
+	// withdrawn is not what they answer.
+	shown := map[string]uint64{}
+	for name, k := range view.Names {
+		shown[seqKey(name)] = k.Held.Sequence
+	}
+	grants := fmt.Sprintf("%x/%d/", n.id[:], vrec.KindGrant)
+	for key, seq := range h.st.Sequences {
+		if strings.HasPrefix(key, grants) && seq > shown[key] {
+			return fmt.Errorf("this home signed sequence %d for the grant to %s and the hosts hold %d: the hosts are behind what the owner signed, and a file from them would bring back older grants. Send the newer record to the hosts first",
+				seq, strings.Split(key, "/")[2], shown[key])
+		}
 	}
 	exp, err := expiry(n.now, c.life)
 	if err != nil {
 		return usagef("%v", err)
+	}
+	if c.seq > maxSequence {
+		return usagef("-sequence is at most %d (2^62)", uint64(maxSequence))
 	}
 	seq := c.seq
 	if seq == 0 {
@@ -371,10 +400,12 @@ func exportStatic(ctx context.Context, c *cmd, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := h.keepSequence(tableKey(n.id), seq); err != nil {
+	// The file first, whole or not at all; the sequence only once it is in
+	// place.
+	if err := writeAtomic(c.out, file, 0o644); err != nil {
 		return err
 	}
-	if err := os.WriteFile(c.out, file, 0o644); err != nil { //nolint:gosec // a public file
+	if err := h.keepSequence(tableKey(n.id), seq); err != nil {
 		return err
 	}
 	say(c.stdout, "signed by the owner %x: sequence %d, %d grants, %d routes, %d bytes, until %s\n", h.id, seq, len(t.Grants), len(t.Routes), len(file), when(exp))
@@ -384,6 +415,7 @@ func exportStatic(ctx context.Context, c *cmd, args []string) error {
 func exportAssertions(ctx context.Context, c *cmd, args []string) error {
 	c.network()
 	c.fs.StringVar(&c.out, "out", "", "where the RFC 8416 file is written (default: standard output)")
+	c.fs.BoolVar(&c.partial, "partial", false, partialUsage)
 	if err := c.parse(args); err != nil {
 		return err
 	}
@@ -391,7 +423,7 @@ func exportAssertions(ctx context.Context, c *cmd, args []string) error {
 	if err != nil {
 		return usagef("%v", err)
 	}
-	view, err := n.view(ctx, n.hosts)
+	view, err := c.exportView(ctx, n)
 	if err != nil {
 		return err
 	}
@@ -411,4 +443,48 @@ func exportAssertions(ctx context.Context, c *cmd, args []string) error {
 		return err
 	}
 	return writeAtomic(c.out, file, 0o644)
+}
+
+const partialUsage = "export from a view that is not whole: one host only, a host with an error or an incomplete answer, or a conflict between hosts"
+
+// unwhole lists what keeps a view from being every host's whole answer.
+func unwhole(v *vlook.View) []string {
+	var out []string
+	for _, rep := range v.Hosts {
+		switch {
+		case rep.Incomplete:
+			out = append(out, fmt.Sprintf("%s gave an incomplete answer: %v", rep.Base, rep.Err))
+		case rep.Err != nil:
+			out = append(out, fmt.Sprintf("%s did not answer: %v", rep.Base, rep.Err))
+		}
+	}
+	for _, cf := range v.Conflicts {
+		out = append(out, fmt.Sprintf("%s answers another record for the %s at sequence %d than another host", cf.Host, nameText(cf.Name), cf.Sequence))
+	}
+	return out
+}
+
+// exportView is the view an export is made from. A file made from part of
+// the records, or from older ones, grants what the owner withdrew: so the
+// view must be whole, from at least two hosts, unless -partial says
+// otherwise.
+func (c *cmd) exportView(ctx context.Context, n *net) (*vlook.View, error) {
+	if len(n.hosts) < 2 && !c.partial {
+		return nil, usagef("an export asks at least two hosts, so that one host that is behind does not decide the file: name a second -host, or -partial")
+	}
+	view, err := n.view(ctx, n.hosts)
+	if err != nil {
+		return nil, err
+	}
+	problems := unwhole(view)
+	if len(n.hosts) < 2 {
+		problems = append(problems, "only one host was asked")
+	}
+	if len(problems) > 0 && !c.partial {
+		return nil, fmt.Errorf("nothing is exported, the view is not whole: %s (-partial exports anyway)", strings.Join(problems, "; "))
+	}
+	for _, p := range problems {
+		say(c.stderr, "bvpc: WARNING: exporting from a partial view: %s\n", p)
+	}
+	return view, nil
 }

@@ -212,7 +212,7 @@ func TestCommand(t *testing.T) {
 
 	// Host A alone is given gateway B's next route record: show names the
 	// difference, and the view is the newer record.
-	bvpc(t, 0, with(onlyA, "route", "publish", "-home", gwB.dir, "-prefix", "2001:db8:b:2::/64", "-locator", "[2001:db8:ffff::b]:8750", "-site", "b")...)
+	bvpc(t, 0, with(onlyA, "route", "publish", "-home", gwB.dir, "-out", filepath.Join(dir, "b2.carrier"), "-prefix", "2001:db8:b:2::/64", "-locator", "[2001:db8:ffff::b]:8750", "-site", "b")...)
 	out, _ = bvpc(t, 0, with(both, "show")...)
 	if !strings.Contains(out, "differences between hosts (1):") || !strings.Contains(out, b.URL()+" holds the route of "+gwB.id+" at sequence 1, another host at 2") ||
 		!strings.Contains(out, "2001:db8:b:2::/64 at") {
@@ -242,7 +242,15 @@ func TestCommand(t *testing.T) {
 	if out, _ = bvpc(t, 0, with(both, "show")...); !strings.Contains(out, "routes waiting for their authority (1):") {
 		t.Fatalf("show with a waiting route:\n%s", out)
 	}
-	// Withdrawals and a waiting route are not refusals: both hosts still
+	// A host that is behind another fails verify, until it is sent the
+	// record it lacks.
+	if out, _ = bvpc(t, 1, with(both, "verify")...); !strings.Contains(out, "behind "+b.URL()+" holds the route of "+gwB.id+" at sequence 1, another host at 2") {
+		t.Fatalf("verify with a host behind said: %s", out)
+	}
+	if out, _ = bvpc(t, 0, "submit", "-topic", net.Topic, "-in", filepath.Join(dir, "b2.carrier"), "-host", b.URL()); !strings.Contains(out, ": taken") {
+		t.Fatalf("submit said: %s", out)
+	}
+	// Withdrawals and a waiting route are not refusals: both hosts
 	// verify.
 	if out, _ = bvpc(t, 0, with(both, "verify")...); strings.Count(out, "good ") != 2 {
 		t.Fatalf("verify after the withdrawals said: %s", out)
@@ -308,20 +316,36 @@ func TestRouteBeforeGrant(t *testing.T) {
 		}
 		bvpc(t, 0, "sheet", "add", "-home", h.dir, "-in", h.dir+".sheet", "-headers", hdrs.URL())
 	}
-	host := hosttest.New(t, hosttest.Options{Modules: []string{engine.Name}, Headers: hdrs, Settings: map[string]string{
-		"OVERLAY_TOPICS": vrec.CarryName(net.ID), "BVPC_NETWORKS": net.Topic + "=" + proof, "BVPC_STATE_DIR": t.TempDir()}})
-	nw := []string{"-topic", net.Topic, "-topic-proof", proof, "-headers", hdrs.URL(), "-host", host.URL()}
+	var urls []string
+	for range 2 {
+		host := hosttest.New(t, hosttest.Options{Modules: []string{engine.Name}, Headers: hdrs, Settings: map[string]string{
+			"OVERLAY_TOPICS": vrec.CarryName(net.ID), "BVPC_NETWORKS": net.Topic + "=" + proof, "BVPC_STATE_DIR": t.TempDir()}})
+		urls = append(urls, host.URL())
+	}
+	base := []string{"-topic", net.Topic, "-topic-proof", proof, "-headers", hdrs.URL()}
+	nw := append(append([]string{}, base...), "-host", urls[0], "-host", urls[1])
 	route := append([]string{"route", "publish", "-home", gw.dir, "-prefix", "2001:db8:a:1::/64", "-locator", "[2001:db8:ffff::a]:8750"}, nw...)
-	grant := append([]string{"grant", "-home", owner.dir, "-member", gw.id, "-prefix", "2001:db8:a::/48,64"}, nw...)
+	carrier := filepath.Join(dir, "grant.carrier")
 
 	was := vcli.RetryWaits
 	defer func() { vcli.RetryWaits = was }()
-	// The grant never comes: two tries more, then a plain failure.
 	vcli.RetryWaits = []time.Duration{10 * time.Millisecond, 10 * time.Millisecond}
+	// No host holds a grant: the route is refused before a stamp is used.
+	_, errOut := bvpc(t, 1, route...)
+	if !strings.Contains(errOut, "no stamp is used") {
+		t.Fatalf("a route with no grant said:\n%s", errOut)
+	}
+	if out, _ := bvpc(t, 0, "home", "show", "-home", gw.dir); !strings.Contains(out, "16 record stamps left") {
+		t.Fatalf("a route with no grant used a stamp: %s", out)
+	}
+	// The grant is on the first host only. The second defers the route:
+	// two tries more, then a plain failure that names it.
+	bvpc(t, 0, append(append([]string{"grant", "-home", owner.dir, "-out", carrier, "-member", gw.id, "-prefix", "2001:db8:a::/48,64"}, base...), "-host", urls[0])...)
 	out, errOut := bvpc(t, 1, route...)
-	if strings.Count(out, "the grant is not on this host yet; trying again") != 2 || !strings.Contains(out, "the grant is still not on this host") ||
-		!strings.Contains(errOut, "no host holds a grant to this gateway yet") {
-		t.Fatalf("a route with no grant said:\n%s%s", out, errOut)
+	if !strings.Contains(out, urls[0]+": taken") || strings.Count(out, urls[1]+": the grant is not on this host yet; trying again") != 2 ||
+		!strings.Contains(out, urls[1]+": not taken: the grant is still not on this host") ||
+		!strings.Contains(errOut, "1 of 2 hosts did not take the record: "+urls[1]) || !strings.Contains(errOut, "bvpc submit -topic "+net.Topic+" -in "+gw.dir) {
+		t.Fatalf("a route one host has no grant for said:\n%s%s", out, errOut)
 	}
 	// The grant comes while the command waits: the route is taken.
 	vcli.RetryWaits = []time.Duration{time.Second, time.Second, 2 * time.Second, 4 * time.Second}
@@ -334,12 +358,15 @@ func TestRouteBeforeGrant(t *testing.T) {
 			t.Fatalf("the command never waited:\n%s", o.String())
 		}
 	}
-	bvpc(t, 0, grant...)
-	if code := <-done; code != 0 || !strings.Contains(o.String(), ": taken") {
+	bvpc(t, 0, "submit", "-topic", net.Topic, "-in", carrier, "-host", urls[1])
+	if code := <-done; code != 0 || strings.Count(o.String(), ": taken") != 2 {
 		t.Fatalf("a route whose grant arrived while it waited: exit %d\n%s", code, o.String())
 	}
 	if out, _ = bvpc(t, 0, append([]string{"show"}, nw...)...); !strings.Contains(out, "in force (2):") || !strings.Contains(out, "conflicts (0):") {
 		t.Fatalf("show:\n%s", out)
+	}
+	if out, _ = bvpc(t, 0, append([]string{"verify"}, nw...)...); strings.Count(out, "good ") != 2 {
+		t.Fatalf("verify:\n%s", out)
 	}
 }
 

@@ -292,3 +292,25 @@ func nameText(n vrec.Name) string {
 func when(u uint64) string {
 	return time.Unix(int64(min(u, 1<<62)), 0).UTC().Format(time.RFC3339) //nolint:gosec // bounded
 }
+
+// importClash refuses a grant of a prefix that overlaps a prefix this
+// network imports from a peer: the clash a peering is refused for, met
+// from the grant's side. peerings are this network's peering records in
+// force.
+func importClash(prefixes []vrec.Prefix, peerings []*vrec.Peering) error {
+	var clash []string
+	for _, p := range peerings {
+		for _, ip := range p.Import {
+			for _, gp := range prefixes {
+				if gp.Overlaps(ip.Prefix) {
+					clash = append(clash, fmt.Sprintf("%v overlaps %v imported from peer %x", gp.Prefix, ip.Prefix, p.Peer[:8]))
+				}
+			}
+		}
+	}
+	if len(clash) == 0 {
+		return nil
+	}
+	sort.Strings(clash)
+	return fmt.Errorf("grant refused: the prefixes clash: %s", strings.Join(clash, "; "))
+}

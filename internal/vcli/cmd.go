@@ -14,11 +14,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -46,10 +49,11 @@ const usage = `bvpc: the records of a virtual network
   bvpc route withdraw    -home DIR NETWORK
   bvpc peer              -home DIR NETWORK -peer NETWORK -import PREFIX[,MAX] -border KEY
   bvpc peer withdraw     -home DIR NETWORK -peer NETWORK
+  bvpc submit            -topic NAME -in FILE -host URL [-host URL]
   bvpc show              NETWORK
   bvpc verify            NETWORK [-in FILE]
-  bvpc export static     -home DIR NETWORK -out FILE
-  bvpc export assertions NETWORK [-out FILE]
+  bvpc export static     -home DIR NETWORK -out FILE [-partial]
+  bvpc export assertions NETWORK [-out FILE] [-partial]
 
 NETWORK is: -topic NAME -topic-proof FILE -headers SOURCE -host URL [-host URL]
 Each command prints its flags with -h. docs/command.md describes them all.
@@ -116,6 +120,10 @@ type cmd struct {
 	life      time.Duration
 	seq       uint64
 	renew     bool
+	// partial lets an export run on a view that is not whole.
+	partial bool
+	// unchecked is a command that asks no host anything, so needs no proof.
+	unchecked bool
 }
 
 func newCmd(name string, stdout, stderr io.Writer) *cmd {
@@ -178,9 +186,12 @@ func (c *cmd) open(ctx context.Context, needHosts bool) (*net, error) {
 	if err != nil {
 		return nil, err
 	}
-	nw := &net{topic: c.topic, id: postage.TopicID(sheet, n), control: postage.TopicName(sheet, n+1), hosts: c.hosts, now: time.Now()}
+	nw := &net{topic: c.topic, id: postage.TopicID(sheet, n), control: postage.TopicName(sheet, n+1), hosts: c.hosts, now: Clock()}
 	if needHosts && len(c.hosts) == 0 {
 		return nil, errors.New("at least one -host is required")
+	}
+	if c.unchecked {
+		return nw, nil
 	}
 	if len(c.hosts) > 0 && (c.proof == "" || c.headers == "") {
 		return nil, errors.New("-topic-proof and -headers are required with -host: every answer of a host is checked")
@@ -223,50 +234,123 @@ func (n *net) maybeView(ctx context.Context) (*vlook.View, error) {
 // because it does not hold the gateway's grant yet: a bounded backoff.
 var RetryWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}
 
-// deferred reports whether a host's answer to a submission is its "not
-// yet" for a route: the authority the route needs has not reached it.
-func deferred(err error) bool {
-	s := err.Error()
-	return strings.Contains(s, "503") && (strings.Contains(s, vrec.ReasonAuthority) || strings.Contains(s, vrec.ReasonPeering))
+// Clock is the command's clock.
+var Clock = time.Now
+
+// maxSequence is the highest sequence the command signs: above it too
+// little room is left for the records that follow.
+const maxSequence = 1 << 62
+
+// hostError is a host's answer to a submission that is not a success.
+type hostError struct {
+	Status int
+	Body   string
 }
 
-// submit sends a carrier to every host named and reports each answer. A
-// route record a host defers is sent to that host again, after each of
-// RetryWaits, and the reason is said plainly.
-func (n *net) submit(ctx context.Context, proof []byte, route bool, stdout io.Writer) error {
+func (e *hostError) Error() string {
+	return fmt.Sprintf("the host answered %d %s: %s", e.Status, http.StatusText(e.Status), e.Body)
+}
+
+// deferred reports whether a host's answer to a submission is its "not
+// yet" for a route: status 503, naming the authority the route lacks.
+func deferred(err error) bool {
+	var he *hostError
+	return errors.As(err, &he) && he.Status == http.StatusServiceUnavailable &&
+		(strings.Contains(he.Body, vrec.ReasonAuthority) || strings.Contains(he.Body, vrec.ReasonPeering))
+}
+
+var submitClient = &http.Client{Timeout: 30 * time.Second}
+
+// postCarrier submits one carrier to one host's topic (BRC-22, POST
+// /submit) and reports whether the host admitted it; false is a carrier the
+// host already holds.
+func postCarrier(ctx context.Context, base, topic string, proof []byte) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(base, "/")+"/submit", bytes.NewReader(proof))
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("x-topics", topic)
+	resp, err := submitClient.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close() //nolint:errcheck // read only
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return false, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		text := strings.TrimSpace(string(body))
+		if len(text) > 512 {
+			text = text[:512]
+		}
+		return false, &hostError{Status: resp.StatusCode, Body: text}
+	}
+	type entry struct {
+		Admit []uint32 `json:"outputsToAdmit"`
+	}
+	var wrapped struct {
+		STEAK map[string]entry `json:"STEAK"`
+	}
+	bare := map[string]entry{}
+	if err := json.Unmarshal(body, &wrapped); err == nil && wrapped.STEAK != nil {
+		bare = wrapped.STEAK
+	} else if err := json.Unmarshal(body, &bare); err != nil {
+		return false, fmt.Errorf("the host's answer does not parse: %w", err)
+	}
+	e, ok := bare[topic]
+	if !ok {
+		return false, fmt.Errorf("the host's answer does not name the topic %s", topic)
+	}
+	return len(e.Admit) > 0, nil
+}
+
+// submit sends a carrier to every host named, reports each answer, and
+// returns the hosts that did not take it. A route record a host defers is
+// sent to that host again, after each of RetryWaits, and the reason is
+// said plainly.
+func (n *net) submit(ctx context.Context, proof []byte, route bool, stdout io.Writer) ([]string, error) {
 	var failed []string
 	for _, base := range n.hosts {
-		var res publish.Result
+		var admitted bool
 		var err error
 		for try := 0; ; try++ {
-			res, err = (&publish.Facade{Base: base}).Submit(ctx, vrec.CarryName(n.id), proof)
+			admitted, err = postCarrier(ctx, base, vrec.CarryName(n.id), proof)
 			if err == nil || !route || !deferred(err) || try >= len(RetryWaits) {
 				break
 			}
 			say(stdout, "  %s: the grant is not on this host yet; trying again in %s (%d of %d)\n", base, RetryWaits[try], try+1, len(RetryWaits))
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return nil, ctx.Err()
 			case <-time.After(RetryWaits[try]):
 			}
 		}
 		switch {
 		case err != nil && route && deferred(err):
-			say(stdout, "  %s: not taken: the grant is still not on this host. Publish the route again once the owner's grant is there\n", base)
+			say(stdout, "  %s: not taken: the grant is still not on this host\n", base)
 			failed = append(failed, base)
 		case err != nil:
 			say(stdout, "  %s: refused: %v\n", base, err)
 			failed = append(failed, base)
-		case res.Duplicate:
+		case !admitted:
 			say(stdout, "  %s: already held\n", base)
 		default:
 			say(stdout, "  %s: taken\n", base)
 		}
 	}
-	if len(failed) > 0 {
-		return fmt.Errorf("%d of %d hosts did not take the record: %s", len(failed), len(n.hosts), strings.Join(failed, ", "))
+	return failed, nil
+}
+
+// resend says which hosts did not take a carrier and how to send it to
+// them again without a new sequence or stamp.
+func (n *net) resend(failed []string, file string) error {
+	if len(failed) == 0 {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("%d of %d hosts did not take the record: %s. The carrier is in %s; send it again with: bvpc submit -topic %s -in %s -host %s",
+		len(failed), len(n.hosts), strings.Join(failed, ", "), file, n.topic, file, strings.Join(failed, " -host "))
 }
 
 // issue signs one record under a name, carries it on a stamp of the home
@@ -276,11 +360,18 @@ func (c *cmd) issue(ctx context.Context, n *net, h *home, view *vlook.View, name
 	if len(n.hosts) == 0 && c.out == "" {
 		return errors.New("name a -host to submit to, or -out to write the carrier to a file")
 	}
+	if c.seq > maxSequence {
+		return usagef("-sequence is at most %d (2^62): a higher one leaves no room for the records that follow", uint64(maxSequence))
+	}
 	if c.renew {
 		if view == nil {
 			return errors.New("-renew needs a -host: it reads the record in force")
 		}
-		if k := view.Names[name]; k != nil && !k.Withdrawn && vrec.ExpiryOf(k.Record) > uint64(n.now.Add(c.life/2).Unix()) { //nolint:gosec // after 1970
+		switch k := view.Names[name]; {
+		case k != nil && k.Withdrawn:
+			return fmt.Errorf("%s was withdrawn at sequence %d: -renew never undoes a withdrawal, and nothing is issued. Run the command without -renew to issue it again",
+				nameText(name), k.Held.Sequence)
+		case k != nil && vrec.ExpiryOf(k.Record) > uint64(n.now.Add(c.life/2).Unix()): //nolint:gosec // after 1970
 			say(c.stdout, "%s: in force until %s, not yet at half its life: nothing issued\n", nameText(name), when(vrec.ExpiryOf(k.Record)))
 			return nil
 		}
@@ -292,6 +383,9 @@ func (c *cmd) issue(ctx context.Context, n *net, h *home, view *vlook.View, name
 			if held := view.Held(name); held != nil {
 				seq = max(seq, held.Sequence)
 			}
+		}
+		if seq >= maxSequence {
+			return fmt.Errorf("the home and the hosts hold sequence %d for the %s, which leaves no room above it (the most is 2^62)", seq, nameText(name))
 		}
 		seq++
 	}
@@ -327,7 +421,7 @@ func (c *cmd) issue(ctx context.Context, n *net, h *home, view *vlook.View, name
 		return err
 	}
 	if c.out != "" {
-		if err := os.WriteFile(c.out, proof, 0o644); err != nil { //nolint:gosec // a public record
+		if err := writeAtomic(c.out, proof, 0o644); err != nil {
 			return err
 		}
 	}
@@ -337,7 +431,20 @@ func (c *cmd) issue(ctx context.Context, n *net, h *home, view *vlook.View, name
 	}
 	say(c.stdout, "%s: %s by %x, sequence %d, until %s, on stamp %s.%d (%d stamps left)\n",
 		nameText(name), what, h.id, seq, when(vrec.ExpiryOf(rec)), sheet.TxID(), vout, h.stampsLeft())
-	return n.submit(ctx, proof, rec.Kind() == vrec.KindRoute, c.stdout)
+	failed, err := n.submit(ctx, proof, rec.Kind() == vrec.KindRoute, c.stdout)
+	if err != nil || len(failed) == 0 {
+		return err
+	}
+	// The carrier is kept, so that the hosts that did not take it can be
+	// sent it again: the record is signed and its stamp is used.
+	file := c.out
+	if file == "" {
+		file = filepath.Join(h.dir, fmt.Sprintf("unsent-%s-%d-%s.%d.carrier", kindName(rec.Kind()), seq, sheet.TxID(), vout))
+		if err := writeAtomic(file, proof, 0o600); err != nil {
+			return err
+		}
+	}
+	return n.resend(failed, file)
 }
 
 // reasonOf names the reason a holder refuses by, for an error of
@@ -453,6 +560,7 @@ func init() {
 		"route withdraw":    routeWithdraw,
 		"peer":              peerCmd,
 		"peer withdraw":     peerWithdraw,
+		"submit":            submitCmd,
 		"show":              showCmd,
 		"verify":            verifyCmd,
 		"export static":     exportStatic,
@@ -702,6 +810,11 @@ func grantCmd(ctx context.Context, c *cmd, args []string) error {
 			}
 		}
 	}
+	if view != nil {
+		if err := importClash(a.Prefixes, view.Peerings()); err != nil {
+			return err
+		}
+	}
 	return c.issue(ctx, n, h, view, vrec.Name{Network: n.id, Kind: vrec.KindGrant, Subject: a.Member}, func(seq uint64) (vrec.Record, error) {
 		return buildGrant(n.id, a, seq, exp)
 	})
@@ -795,7 +908,7 @@ func routePublish(ctx context.Context, c *cmd, args []string) error {
 		if aerr := vrec.Authorized(r, st); aerr != nil {
 			switch {
 			case view.Held(vrec.Name{Network: n.id, Kind: vrec.KindGrant, Subject: h.id}) == nil:
-				say(c.stderr, "bvpc: note: no host holds a grant to this gateway yet; a host defers the route until the owner's grant reaches it\n")
+				return nil, fmt.Errorf("no host named holds a grant to this gateway (%x), so none would keep the route: nothing is signed and no stamp is used. Publish it once the owner's grant is on a host", h.id)
 			case !vrec.Pending(r, st):
 				return nil, fmt.Errorf("a holder would refuse this route: %w", aerr)
 			default:
@@ -893,4 +1006,35 @@ func peerWithdraw(ctx context.Context, c *cmd, args []string) error {
 	}
 	defer h.Close()
 	return c.withdraw(ctx, n, h, vrec.Name{Network: n.id, Kind: vrec.KindPeering, Peer: id})
+}
+
+// submitCmd sends a carrier a signing command wrote to hosts: the same
+// record, sequence and stamp, for a host that did not take it the first
+// time.
+func submitCmd(ctx context.Context, c *cmd, args []string) error {
+	c.fs.StringVar(&c.topic, "topic", "", "the network's data topic (required)")
+	c.fs.Var(&c.hosts, "host", "an overlay host's base URL; give it once for each host (required)")
+	in := c.fs.String("in", "", "the carrier a signing command wrote (-out), bytes or hex (required)")
+	if err := c.parse(args); err != nil {
+		return err
+	}
+	c.unchecked = true
+	n, err := c.open(ctx, true)
+	if err != nil || *in == "" {
+		return usagef("-topic, -in and at least one -host are required (%v)", err)
+	}
+	proof, err := readBinary(*in)
+	if err != nil {
+		return err
+	}
+	e, err := vrec.Peek(proof)
+	if err != nil {
+		return fmt.Errorf("%s is not a record's carrier: %w", *in, err)
+	}
+	say(c.stdout, "%s record signed by %x:\n", kindName(e.Kind), e.Signer)
+	failed, err := n.submit(ctx, proof, e.Kind == vrec.KindRoute, c.stdout)
+	if err != nil {
+		return err
+	}
+	return n.resend(failed, *in)
 }

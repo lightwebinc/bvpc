@@ -27,6 +27,7 @@ make build      # bin/bvpc and bin/bvpc-engine
 | `route withdraw` | a gateway's operator | withdraws the gateway's route record |
 | `peer` | the owner | signs and submits a peering record |
 | `peer withdraw` | the owner | withdraws a peering record |
+| `submit` | anyone | sends a carrier in a file to hosts again, as it is |
 | `show` | anyone | asks hosts and prints the records in force, waiting routes and what differs between hosts |
 | `verify` | anyone | checks carriers in files, or a host's answers, against headers |
 | `export static` | the owner | writes a static file for gateways that read one |
@@ -154,8 +155,9 @@ A gateway holds one route record by its grant, and one for each peer.
 |---|---|
 | The gateway's grant, and the route lies inside it | the route is taken |
 | The gateway's grant, and the route lies outside it | the command refuses before it uses a stamp |
-| No grant to the gateway yet | a host answers "not yet" and keeps nothing. The command says that the grant is not on that host yet and sends the route again after 1, 2, 4 and 8 seconds. If the grant is still not there it fails and says so: publish the route again once the owner's grant has arrived |
-| A grant that was withdrawn or has expired | the route is taken and waits |
+| No grant to the gateway on any host named | the command refuses. Nothing is signed and no stamp is used, with `-renew` too |
+| The gateway's grant on some hosts and not on others | a host without the grant answers "not yet" and stores nothing for the route. The command says that the grant is not on that host yet and sends the route again after 1, 2, 4 and 8 seconds. If the grant is still not there the command fails, names the host and keeps the carrier for `submit` |
+| A grant that is held and not live: withdrawn or expired | a host keeps the route as waiting, and uses it once a live grant covers it |
 
 ### A peering record
 
@@ -166,20 +168,42 @@ bvpc peer withdraw -home /srv/homes/owner $NET -peer <the other network's TopicI
 ```
 
 Two networks whose prefixes clash do not peer. The command reads this
-network's grants in force from the hosts and refuses an import list with a
-prefix that overlaps a granted one. It cannot see the other network's
-grants: that owner's own command makes the same check on its side.
+network's records in force from the hosts and holds the rule both ways:
+
+| Command | Refuses |
+|---|---|
+| `peer` | an import list with a prefix that overlaps a granted one |
+| `grant` | a prefix that overlaps one this network imports by a peering record |
+
+It cannot see the other network's grants: that owner's own command makes
+the same checks on its side.
 
 ### Lifetimes, sequences and reissue
 
 | Point | Rule |
 |---|---|
 | Lifetime | 24 hours for a network record, a grant and a peering record; 1 hour for a route record. `-lifetime` sets another |
-| Sequence | one above the highest the home holds and the hosts hold for the record's name. `-sequence` sets another |
+| Sequence | one above the highest the home holds and the hosts hold for the record's name. `-sequence` sets another, at most 2^62: a higher one leaves no room for the records that follow, and the command says so |
 | Reissue | the same command again. It signs the same record under the next sequence, with a new expiry |
 | `-renew` | issues only when the record in force has passed half its life, and does nothing before. A timer runs the same command with `-renew` as often as it likes |
+| `-renew` on a withdrawn name | issues nothing and fails with exit code 1: a timer never undoes a withdrawal. To issue a withdrawn name again, run the command without `-renew` |
 | Withdrawal | the record the hosts hold, signed again under the next sequence with an expiry that has already passed. A holder keeps the sequence and nothing stays in force under the name |
 | `-out` | also writes the record's carrier to a file. With no `-host`, the record is only written |
+
+### A host that did not take a record
+
+A record is signed once and sent to every host named. When some hosts take
+it and others do not, the command fails, names each host that did not, and
+prints the `submit` command that sends the same carrier to them again. The
+carrier is in the `-out` file, or else in the home as
+`unsent-<kind>-<sequence>-<stamp>.carrier`.
+
+```sh
+bvpc submit -topic tm_pt_<sheet txid>_1 -in grant.carrier -host https://overlay-b.example
+```
+
+`submit` signs nothing, uses no stamp and opens no home. The host makes
+its own checks; `verify -in` makes them first for whoever wants that.
 
 Before a stamp is used, the command holds the record to the checks a
 holder makes: a grant from a home that is not the owner's, a sequence
@@ -210,6 +234,15 @@ bvpc verify -topic ... -topic-proof net.proof -headers headers.txt -in a.carrier
 takes files in the order given, as a holder would receive them, and keeps
 what a holder keeps. Each carrier is printed as `good` or as `refused`
 with its reason, and the exit code is 1 when any is refused.
+
+Each host is asked alone, then the hosts are held against each other. The
+exit code is 1 for any of these:
+
+| Line | Case |
+|---|---|
+| `refused` | a host does not answer, its answer stops early, or it answers a record the check refuses |
+| `conflict` | two hosts answer different records under one name and one sequence |
+| `behind` | a host lacks a name another host holds, or holds it at a lower sequence. A host with no record of the network is behind on every name |
 
 | Reason | Case |
 |---|---|
@@ -243,8 +276,25 @@ signature.
 |---|---|
 | Grants and routes | byte for byte the records' own bodies |
 | Left out, and named on standard error | a route by peering, and a route of a gateway whose grant has the role border: a static file's reader refuses both |
-| Sequence | one above the last this home signed for the network; `-sequence` sets another |
+| Sequence | one above the last this home signed for the network; `-sequence` sets another, at most 2^62. It is stored only once the file is in place |
 | Lifetime | 24 hours; `-lifetime` sets another |
+| The file | written whole or not at all: a failed export leaves the file that was there |
+
+## A whole view for an export
+
+A file made from part of the records, or from older ones, brings back what
+the owner withdrew. So both exports refuse, with exit code 1 and the
+cause, unless the view is whole:
+
+| Case | Refused |
+|---|---|
+| Fewer than two `-host` | yes, as a command line the command does not read (exit code 2) |
+| A host that does not answer, or whose answer stops early | yes |
+| Two hosts that answer different records under one name and one sequence | yes |
+| `export static`: the home signed a higher sequence for a grant than the hosts hold | yes, with `-partial` too. Send the newer record to the hosts first (`submit`) |
+
+`-partial` exports anyway from one host, a host with an error or a
+conflict, and prints a warning on standard error for each cause.
 
 `bgw-site grants verify` passes the file. `make bgw-verify
 BGATEWAY=<a bgateway checkout>` builds that binary and runs it on an
@@ -260,7 +310,8 @@ It writes an RFC 8416 file: one prefix assertion (`asn`, `prefix`,
 `maxPrefixLength`, `comment`) for each prefix of each grant in force that
 carries an AS number, with empty filter lists and an empty BGPsec list.
 An assertion must carry an AS number, so a grant without one is left out
-and named on standard error. A withdrawn grant leaves at the next export.
+and named on standard error. A withdrawn or expired grant leaves at the
+next export.
 
 Use one file, and one cache endpoint, for each network: an assertion
 validates any route that matches it, in whatever table the route sits.
@@ -281,6 +332,7 @@ BVPC_NETWORKS=tm_pt_<sheet txid>_1=/etc/bvpc/net.proof BVPC_STATE_DIR=/var/lib/b
 
 | Test | What it shows |
 |---|---|
-| `internal/vcli` | each record as built and each refusal; the peering clash; withdrawal; the assertion file's exact members; the static table's bytes against the independent vector; `verify` refusing each bad case by its reason; `sheet mint` on a local chain |
+| `internal/vcli` | each record as built and each refusal; the peering clash; withdrawal; the assertion file's exact members; the static table's bytes against the independent vector; `verify` refusing each bad case by its reason; `sheet mint` on a local chain. Against made-up hosts that judge nothing: an export refusing a view that is not whole, `-partial`, the clash rule both ways, `-renew`, `verify` on hosts that are behind, incomplete, in conflict or serving a forged record, no stamp used for a route no host would keep, `submit` and the resend message |
+| `vlook` (`live_test.go`) | a view gives out no grant past its expiry and no route that waits |
 | `vrec` (`table_test.go`) | the table writer against the Python generator's table, and against bgateway's own static file vector, byte for byte |
-| `engine` (`TestCommand`) | two overlay hosts and the command alone: create a network, grant two gateways, publish two routes, show, verify, export, withdraw, show again |
+| `engine` (`TestCommand`) | two overlay hosts and the command alone: create a network, grant two gateways, publish two routes, show, verify, export, withdraw, show again. `TestRouteBeforeGrant`: a host without the grant defers a route, and takes it once `submit` brings the grant |
