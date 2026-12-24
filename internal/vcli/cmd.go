@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -178,12 +179,34 @@ type net struct {
 // open reads what the network flags name and proves the owner when the
 // proof and the headers are given. Hosts are asked with every answer
 // checked, which needs both.
+// distinctHosts refuses a host named twice: two hosts are asked so that
+// one that is behind does not decide, and the same host twice is one.
+// Hosts are compared by scheme, host and path, case and trailing slashes
+// aside.
+func distinctHosts(hosts []string) error {
+	seen := map[string]string{}
+	for _, h := range hosts {
+		k := strings.ToLower(strings.TrimRight(strings.TrimSpace(h), "/"))
+		if u, err := url.Parse(strings.TrimSpace(h)); err == nil && u.Host != "" {
+			k = strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + strings.TrimRight(u.Path, "/")
+		}
+		if first, ok := seen[k]; ok {
+			return usagef("-host %s is the same host as -host %s: name each host once", h, first)
+		}
+		seen[k] = h
+	}
+	return nil
+}
+
 func (c *cmd) open(ctx context.Context, needHosts bool) (*net, error) {
 	if c.topic == "" {
 		return nil, errors.New("-topic is required")
 	}
 	sheet, n, err := postage.ParseTopicName(c.topic)
 	if err != nil {
+		return nil, err
+	}
+	if err := distinctHosts(c.hosts); err != nil {
 		return nil, err
 	}
 	nw := &net{topic: c.topic, id: postage.TopicID(sheet, n), control: postage.TopicName(sheet, n+1), hosts: c.hosts, now: Clock()}
@@ -248,7 +271,7 @@ type hostError struct {
 }
 
 func (e *hostError) Error() string {
-	return fmt.Sprintf("the host answered %d %s: %s", e.Status, http.StatusText(e.Status), e.Body)
+	return fmt.Sprintf("the host answered %d %s: %q", e.Status, http.StatusText(e.Status), e.Body)
 }
 
 // deferred reports whether a host's answer to a submission is its "not
@@ -360,8 +383,8 @@ func (c *cmd) issue(ctx context.Context, n *net, h *home, view *vlook.View, name
 	if len(n.hosts) == 0 && c.out == "" {
 		return errors.New("name a -host to submit to, or -out to write the carrier to a file")
 	}
-	if c.seq > maxSequence {
-		return usagef("-sequence is at most %d (2^62): a higher one leaves no room for the records that follow", uint64(maxSequence))
+	if c.seq >= maxSequence {
+		return usagef("-sequence is below %d (2^62): a higher one leaves no room for the records that follow", uint64(maxSequence))
 	}
 	if c.renew {
 		if view == nil {

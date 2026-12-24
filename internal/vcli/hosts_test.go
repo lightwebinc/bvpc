@@ -364,15 +364,17 @@ func TestHostsSequence(t *testing.T) {
 	if out, _ := run(t, 0, s.cmd(s.both(), append([]string{"route", "publish", "-home", s.gw}, routeFlags...)...)...); !strings.Contains(out, "sequence 3") {
 		t.Fatalf("with the home's sequences lost: %s", out)
 	}
-	// A sequence that leaves no room is refused, by its cause.
-	_, errOut := run(t, 2, s.cmd(s.both(), append([]string{"route", "publish", "-home", s.gw, "-sequence", "4611686018427387905"}, routeFlags...)...)...)
-	if !strings.Contains(errOut, "leaves no room") {
-		t.Fatalf("a sequence above 2^62: %s", errOut)
+	// A sequence that leaves no room is refused, by its cause: 2^62 itself
+	// too, since nothing could follow it.
+	for _, top := range []string{"4611686018427387905", "4611686018427387904"} {
+		_, errOut := run(t, 2, s.cmd(s.both(), append([]string{"route", "publish", "-home", s.gw, "-sequence", top}, routeFlags...)...)...)
+		if !strings.Contains(errOut, "leaves no room") {
+			t.Fatalf("sequence %s: %s", top, errOut)
+		}
 	}
-	run(t, 0, s.cmd(s.both(), append([]string{"route", "publish", "-home", s.gw, "-sequence", "4611686018427387904"}, routeFlags...)...)...)
-	if _, errOut = run(t, 1, s.cmd(s.both(), append([]string{"route", "publish", "-home", s.gw}, routeFlags...)...)...); !strings.Contains(errOut, "leaves no room above it") {
-		t.Fatalf("the next sequence after 2^62: %s", errOut)
-	}
+	// The highest sequence that may be given still leaves room for one more.
+	run(t, 0, s.cmd(s.both(), append([]string{"route", "publish", "-home", s.gw, "-sequence", "4611686018427387902"}, routeFlags...)...)...)
+	run(t, 0, s.cmd(s.both(), append([]string{"route", "publish", "-home", s.gw}, routeFlags...)...)...)
 }
 
 // TestResend: a record one host did not take is kept, the command says
@@ -421,5 +423,22 @@ func TestResend(t *testing.T) {
 	s.b.set(func() { s.b.refuse, s.b.status, s.b.body = 2, 400, "503 no_authority" })
 	if out, _ = run(t, 1, s.cmd(s.both(), append([]string{"route", "publish", "-home", s.gw}, routeFlags...)...)...); strings.Contains(out, "trying again") {
 		t.Fatalf("a refusal that is no deferral was tried again: %s", out)
+	}
+}
+
+// One host named twice is one host: the two-host rule of an export must
+// not count it as two.
+func TestDistinctHosts(t *testing.T) {
+	for _, same := range [][]string{
+		{"http://a.example:8080", "http://a.example:8080"},
+		{"http://a.example:8080", "http://a.example:8080/"},
+		{"http://a.example:8080", "HTTP://A.EXAMPLE:8080//"},
+	} {
+		if err := distinctHosts(same); err == nil {
+			t.Errorf("%v accepted", same)
+		}
+	}
+	if err := distinctHosts([]string{"http://a.example:8080", "http://b.example:8080", "http://a.example:8080/x"}); err != nil {
+		t.Errorf("distinct hosts refused: %v", err)
 	}
 }

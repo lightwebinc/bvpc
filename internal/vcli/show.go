@@ -385,8 +385,8 @@ func exportStatic(ctx context.Context, c *cmd, args []string) error {
 	if err != nil {
 		return usagef("%v", err)
 	}
-	if c.seq > maxSequence {
-		return usagef("-sequence is at most %d (2^62)", uint64(maxSequence))
+	if c.seq >= maxSequence {
+		return usagef("-sequence is below %d (2^62)", uint64(maxSequence))
 	}
 	seq := c.seq
 	if seq == 0 {
