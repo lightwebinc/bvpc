@@ -153,9 +153,12 @@ func showCmd(ctx context.Context, c *cmd, args []string) error {
 	say(w, "hosts (%d):\n", len(n.hosts))
 	each := map[string]*vlook.View{}
 	for _, rep := range all.Hosts {
-		if rep.Err != nil {
+		if rep.Err != nil && !rep.Incomplete {
 			say(w, "  %s: no answer: %v\n", rep.Base, rep.Err)
 			continue
+		}
+		if rep.Incomplete {
+			say(w, "  %s: INCOMPLETE, its answer stopped early (%v); what it gave before that counts\n", rep.Base, rep.Err)
 		}
 		say(w, "  %s: %d records", rep.Base, rep.Records)
 		if v, err := n.view(ctx, []string{rep.Base}); err == nil {
@@ -167,6 +170,11 @@ func showCmd(ctx context.Context, c *cmd, args []string) error {
 			}
 		}
 		say(w, "\n")
+	}
+	say(w, "conflicts (%d):\n", len(all.Conflicts))
+	for _, cf := range all.Conflicts {
+		say(w, "  %s, sequence %d: %s answers another record (%x) than the one kept (%x); only the signer can have signed both\n",
+			nameText(cf.Name), cf.Sequence, cf.Host, cf.Other[:8], cf.Kept[:8])
 	}
 	diff := differences(all, each, n.hosts)
 	say(w, "differences between hosts (%d):\n", len(diff))
@@ -257,6 +265,11 @@ func verifyCmd(ctx context.Context, c *cmd, args []string) error {
 				continue
 			}
 			rep := v.Hosts[0]
+			if rep.Incomplete {
+				say(c.stdout, "refused %s: its answer stopped early: %v\n", base, rep.Err)
+				bad++
+				continue
+			}
 			k := 0
 			for _, r := range rep.Refused {
 				k += r
@@ -291,6 +304,10 @@ func verifyCmd(ctx context.Context, c *cmd, args []string) error {
 			reason := vrec.Reason(err)
 			if reason == "" {
 				reason = "error"
+			}
+			var r *vrec.Refusal
+			if errors.As(err, &r) && r.NotYet {
+				reason += " (not yet: time or another record may lift it)"
 			}
 			say(c.stdout, "refused %s: %s: %v\n", path, reason, err)
 			bad++

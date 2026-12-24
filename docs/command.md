@@ -149,9 +149,13 @@ bvpc route withdraw -home /srv/homes/gateway-a $NET
 | `-peer` | publish a peer network's imported prefixes, as a border gateway. The value is the peer's TopicID or its data topic |
 
 A gateway holds one route record by its grant, and one for each peer.
-When the hosts hold the gateway's grant and the route lies outside it, the
-command refuses before it uses a stamp. When the hosts do not hold the
-grant yet, the route is submitted and waits.
+
+| What the hosts hold | What happens |
+|---|---|
+| The gateway's grant, and the route lies inside it | the route is taken |
+| The gateway's grant, and the route lies outside it | the command refuses before it uses a stamp |
+| No grant to the gateway yet | a host answers "not yet" and keeps nothing. The command says that the grant is not on that host yet and sends the route again after 1, 2, 4 and 8 seconds. If the grant is still not there it fails and says so: publish the route again once the owner's grant has arrived |
+| A grant that was withdrawn or has expired | the route is taken and waits |
 
 ### A peering record
 
@@ -190,8 +194,10 @@ bvpc show $NET
 
 It prints the network's id, owner and carry name; the records in force;
 routes waiting for their authority; withdrawn and expired names; each
-host's count of records and refusals; and, for each host, every name it
-lacks or holds at a lower sequence than another host.
+host's count of records and refusals, with a host whose answer stopped
+early marked as incomplete; conflicts, which are two different records two
+hosts answer under one name and one sequence; and, for each host, every
+name it lacks or holds at a lower sequence than another host.
 
 ## verify
 
@@ -215,7 +221,9 @@ with its reason, and the exit code is 1 when any is refused.
 | `lower_sequence`, `different_record` | a rollback; a second record under a sequence held |
 | `no_authority`, `no_peering` | a route outside its gateway's grant; a route by peering the peering records do not bear out |
 
-A route whose grant is not held is good and marked as waiting.
+A refusal that time or another record may lift is marked `not yet`: a
+route with no grant to its gateway held is one. A route whose grant is held
+and no longer live is good and marked as waiting.
 
 ## export static
 

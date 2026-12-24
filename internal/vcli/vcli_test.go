@@ -391,8 +391,8 @@ func TestOffline(t *testing.T) {
 	if strings.Count(out, "good ") != 4 || strings.Contains(out, "waiting") {
 		t.Fatalf("verify said: %s", out)
 	}
-	// A route before its grant is taken, and waits.
-	if out, _ = run(t, 0, append([]string{"verify", "-in", f("route")}, nw...)...); !strings.Contains(out, "waiting for its authority") {
+	// A route before any grant to its gateway is refused for now.
+	if out, _ = run(t, 1, append([]string{"verify", "-in", f("route")}, nw...)...); !strings.Contains(out, "no_authority (not yet") {
 		t.Fatalf("a route alone: %s", out)
 	}
 

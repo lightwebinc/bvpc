@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
@@ -283,4 +285,78 @@ func bgwVerify(t *testing.T, dir, static string, net *vtest.Net, proof string, r
 	if out, err := cmd.CombinedOutput(); err == nil {
 		t.Fatalf("bgw-site grants verify took a changed file: %s", out)
 	}
+}
+
+// TestRouteBeforeGrant: a host defers a route record whose gateway it
+// holds no grant for. The command says so, tries again a bounded number of
+// times, and the route is taken once the owner's grant has arrived.
+func TestRouteBeforeGrant(t *testing.T) {
+	dir := t.TempDir()
+	roots := map[uint32]chainhash.Hash{}
+	owner := newCLIHome(t, filepath.Join(dir, "owner"), 201, roots)
+	gw := newCLIHome(t, filepath.Join(dir, "gw"), 202, roots)
+	net := vtest.NewNet(t, owner.party(t), 1, 100)
+	roots[net.Height] = *net.Sheet.TxID()
+	hdrs := hosttest.NewHeaders(t, 300, roots)
+	proof := filepath.Join(dir, "net.proof")
+	if err := os.WriteFile(proof, net.Proof, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []*cliHome{owner, gw} {
+		if err := os.WriteFile(h.dir+".sheet", h.sheet, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		bvpc(t, 0, "sheet", "add", "-home", h.dir, "-in", h.dir+".sheet", "-headers", hdrs.URL())
+	}
+	host := hosttest.New(t, hosttest.Options{Modules: []string{engine.Name}, Headers: hdrs, Settings: map[string]string{
+		"OVERLAY_TOPICS": vrec.CarryName(net.ID), "BVPC_NETWORKS": net.Topic + "=" + proof, "BVPC_STATE_DIR": t.TempDir()}})
+	nw := []string{"-topic", net.Topic, "-topic-proof", proof, "-headers", hdrs.URL(), "-host", host.URL()}
+	route := append([]string{"route", "publish", "-home", gw.dir, "-prefix", "2001:db8:a:1::/64", "-locator", "[2001:db8:ffff::a]:8750"}, nw...)
+	grant := append([]string{"grant", "-home", owner.dir, "-member", gw.id, "-prefix", "2001:db8:a::/48,64"}, nw...)
+
+	was := vcli.RetryWaits
+	defer func() { vcli.RetryWaits = was }()
+	// The grant never comes: two tries more, then a plain failure.
+	vcli.RetryWaits = []time.Duration{10 * time.Millisecond, 10 * time.Millisecond}
+	out, errOut := bvpc(t, 1, route...)
+	if strings.Count(out, "the grant is not on this host yet; trying again") != 2 || !strings.Contains(out, "the grant is still not on this host") ||
+		!strings.Contains(errOut, "no host holds a grant to this gateway yet") {
+		t.Fatalf("a route with no grant said:\n%s%s", out, errOut)
+	}
+	// The grant comes while the command waits: the route is taken.
+	vcli.RetryWaits = []time.Duration{time.Second, time.Second, 2 * time.Second, 4 * time.Second}
+	var o lockedBuffer
+	done := make(chan int, 1)
+	go func() { done <- vcli.Run(context.Background(), route, &o, &o) }()
+	// The grant is given only once the command has said it is waiting.
+	for end := time.Now().Add(20 * time.Second); !strings.Contains(o.String(), "trying again"); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("the command never waited:\n%s", o.String())
+		}
+	}
+	bvpc(t, 0, grant...)
+	if code := <-done; code != 0 || !strings.Contains(o.String(), ": taken") {
+		t.Fatalf("a route whose grant arrived while it waited: exit %d\n%s", code, o.String())
+	}
+	if out, _ = bvpc(t, 0, append([]string{"show"}, nw...)...); !strings.Contains(out, "in force (2):") || !strings.Contains(out, "conflicts (0):") {
+		t.Fatalf("show:\n%s", out)
+	}
+}
+
+// lockedBuffer is a buffer a command writes while the test reads it.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }

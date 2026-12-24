@@ -219,12 +219,41 @@ func (n *net) maybeView(ctx context.Context) (*vlook.View, error) {
 	return n.view(ctx, n.hosts)
 }
 
-// submit sends a carrier to every host named and reports each answer.
-func (n *net) submit(ctx context.Context, proof []byte, stdout io.Writer) error {
+// RetryWaits are the waits between tries of a route record a host defers
+// because it does not hold the gateway's grant yet: a bounded backoff.
+var RetryWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}
+
+// deferred reports whether a host's answer to a submission is its "not
+// yet" for a route: the authority the route needs has not reached it.
+func deferred(err error) bool {
+	s := err.Error()
+	return strings.Contains(s, "503") && (strings.Contains(s, vrec.ReasonAuthority) || strings.Contains(s, vrec.ReasonPeering))
+}
+
+// submit sends a carrier to every host named and reports each answer. A
+// route record a host defers is sent to that host again, after each of
+// RetryWaits, and the reason is said plainly.
+func (n *net) submit(ctx context.Context, proof []byte, route bool, stdout io.Writer) error {
 	var failed []string
 	for _, base := range n.hosts {
-		res, err := (&publish.Facade{Base: base}).Submit(ctx, vrec.CarryName(n.id), proof)
+		var res publish.Result
+		var err error
+		for try := 0; ; try++ {
+			res, err = (&publish.Facade{Base: base}).Submit(ctx, vrec.CarryName(n.id), proof)
+			if err == nil || !route || !deferred(err) || try >= len(RetryWaits) {
+				break
+			}
+			say(stdout, "  %s: the grant is not on this host yet; trying again in %s (%d of %d)\n", base, RetryWaits[try], try+1, len(RetryWaits))
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(RetryWaits[try]):
+			}
+		}
 		switch {
+		case err != nil && route && deferred(err):
+			say(stdout, "  %s: not taken: the grant is still not on this host. Publish the route again once the owner's grant is there\n", base)
+			failed = append(failed, base)
 		case err != nil:
 			say(stdout, "  %s: refused: %v\n", base, err)
 			failed = append(failed, base)
@@ -308,7 +337,7 @@ func (c *cmd) issue(ctx context.Context, n *net, h *home, view *vlook.View, name
 	}
 	say(c.stdout, "%s: %s by %x, sequence %d, until %s, on stamp %s.%d (%d stamps left)\n",
 		nameText(name), what, h.id, seq, when(vrec.ExpiryOf(rec)), sheet.TxID(), vout, h.stampsLeft())
-	return n.submit(ctx, proof, c.stdout)
+	return n.submit(ctx, proof, rec.Kind() == vrec.KindRoute, c.stdout)
 }
 
 // reasonOf names the reason a holder refuses by, for an error of
@@ -764,10 +793,14 @@ func routePublish(ctx context.Context, c *cmd, args []string) error {
 			st.Grants[vrec.Name{Network: n.id, Kind: vrec.KindGrant, Subject: g.Member}] = g
 		}
 		if aerr := vrec.Authorized(r, st); aerr != nil {
-			if !vrec.Pending(r, st) {
+			switch {
+			case view.Held(vrec.Name{Network: n.id, Kind: vrec.KindGrant, Subject: h.id}) == nil:
+				say(c.stderr, "bvpc: note: no host holds a grant to this gateway yet; a host defers the route until the owner's grant reaches it\n")
+			case !vrec.Pending(r, st):
 				return nil, fmt.Errorf("a holder would refuse this route: %w", aerr)
+			default:
+				say(c.stderr, "bvpc: note: the hosts do not hold what gives this route its authority yet; it waits until they do (%v)\n", aerr)
 			}
-			say(c.stderr, "bvpc: note: the hosts do not hold what gives this route its authority yet; it waits until they do (%v)\n", aerr)
 		}
 		return r, nil
 	})
