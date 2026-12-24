@@ -1,0 +1,18 @@
+#!/bin/sh
+# rsync stand-in for the lab trial: maps rsync://rpki.example/repo/ to the
+# local directory in RSC_REPO, so no network fetch happens.
+set -eu
+: "${RSC_REPO:?}"
+n=$#
+i=0
+for a in "$@"; do
+  i=$((i + 1))
+  [ "$i" -eq 1 ] && set --
+  case "$a" in
+    --contimeout=*|--no-motd|--address=*) ;;
+    rsync://rpki.example/repo) set -- "$@" "$RSC_REPO/" ;;
+    rsync://rpki.example/repo/*) set -- "$@" "$RSC_REPO/${a#rsync://rpki.example/repo/}" ;;
+    *) set -- "$@" "$a" ;;
+  esac
+done
+exec rsync "$@"

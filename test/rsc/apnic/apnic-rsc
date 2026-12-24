@@ -1,0 +1,14 @@
+#!/bin/sh
+# Run one APNIC rpki-rsc-demo command (verify-rsc, sign-rsc, ...) from a
+# source checkout in APNIC_RSC_DIR, with the patched OpenSSL whose prefix is
+# APNIC_OPENSSL_PREFIX (the demo otherwise hard-codes /usr/local/bin/openssl).
+set -eu
+: "${APNIC_RSC_DIR:?}" "${APNIC_OPENSSL_PREFIX:?}"
+cmd=$1; shift
+export APNIC_OPENSSL="$APNIC_OPENSSL_PREFIX/bin/openssl"
+export LD_LIBRARY_PATH="$APNIC_OPENSSL_PREFIX/lib"
+export PATH="$(cd "$(dirname "$0")" && pwd):$PATH"
+exec perl -I"$APNIC_RSC_DIR/lib" -MAPNIC::RPKI::OpenSSL -e '
+  no warnings "redefine"; my $o = \&APNIC::RPKI::OpenSSL::new;
+  *APNIC::RPKI::OpenSSL::new = sub { my ($c, %a) = @_; $a{path} ||= $ENV{APNIC_OPENSSL}; $o->($c, %a) };
+  my $f = shift; do $f; die $@ if $@;' "$APNIC_RSC_DIR/bin/$cmd" "$@"
