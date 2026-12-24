@@ -1,0 +1,397 @@
+package vcli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"sort"
+	"strings"
+
+	"github.com/lightwebinc/bcommon/postage"
+
+	"github.com/lightwebinc/bvpc/vlook"
+	"github.com/lightwebinc/bvpc/vrec"
+)
+
+func prefixText(ps []vrec.Prefix, withMax bool) string {
+	out := make([]string, len(ps))
+	for i, p := range ps {
+		out[i] = p.Prefix.String()
+		if withMax {
+			out[i] += fmt.Sprintf(" (to /%d)", p.MaxLen)
+		}
+	}
+	sort.Strings(out)
+	return strings.Join(out, ", ")
+}
+
+func roleText(r uint8) string {
+	switch r {
+	case vrec.RoleGateway:
+		return "member"
+	case vrec.RoleBorder:
+		return "border"
+	}
+	return fmt.Sprintf("role %d", r)
+}
+
+// sorted are a view's names in a fixed order.
+func sorted(v *vlook.View) []vrec.Name {
+	names := make([]vrec.Name, 0, len(v.Names))
+	for n := range v.Names {
+		names = append(names, n)
+	}
+	sort.Slice(names, func(i, j int) bool { return seqKey(names[i]) < seqKey(names[j]) })
+	return names
+}
+
+// describe writes one record of a view.
+func describe(w io.Writer, k *vlook.Kept) {
+	head := fmt.Sprintf("sequence %d, until %s", k.Held.Sequence, when(vrec.ExpiryOf(k.Record)))
+	switch r := k.Record.(type) {
+	case *vrec.Network:
+		clearTopic := "sealed topic only"
+		if r.ClearTopic {
+			clearTopic = "clear topic allowed"
+		}
+		fmt.Fprintf(w, "  network record: %s\n    control topic %s\n    group %s %x %x\n    inner size limit %d, period %ds, %s, prefix derivation %d\n",
+			head, r.ControlTopic, r.Group.Hall, r.Group.Origin, r.Group.ID, r.SizeLimit, r.Period, clearTopic, r.Derivation)
+	case *vrec.Grant:
+		as := "no AS number"
+		if r.HasAS {
+			as = fmt.Sprintf("AS %d", r.AS)
+		}
+		fmt.Fprintf(w, "  grant to %x: %s, %s, %s\n    %s\n", r.Member, roleText(r.Role), as, head, prefixText(r.Prefixes, true))
+	case *vrec.Route:
+		at := make([]string, len(r.Locators))
+		for i, l := range r.Locators {
+			at[i] = fmt.Sprintf("%s (priority %d, weight %d)", l.Addr, l.Priority, l.Weight)
+		}
+		by := "by its grant"
+		if k.Name.Authority == vrec.EvidencePeering {
+			by = fmt.Sprintf("for peer %x", k.Name.Peer)
+		}
+		fmt.Fprintf(w, "  route of %x %s: site %q, preference %d, %s\n    %s at %s\n", r.Gateway, by, r.Site, r.Preference, head,
+			prefixText(r.Prefixes, false), strings.Join(at, ", "))
+	case *vrec.Peering:
+		bs := make([]string, len(r.Borders))
+		for i, b := range r.Borders {
+			bs[i] = fmt.Sprintf("%x", b)
+		}
+		fmt.Fprintf(w, "  peering with %x: %s\n    imports %s\n    borders %s\n", r.Peer, head, prefixText(r.Import, true), strings.Join(bs, ", "))
+	}
+}
+
+// differences lists, for each host, the names it lacks or holds at a lower
+// sequence than the highest any host gave.
+func differences(all *vlook.View, each map[string]*vlook.View, hosts []string) []string {
+	var out []string
+	for _, base := range hosts {
+		v := each[base]
+		if v == nil {
+			continue
+		}
+		for _, n := range sorted(all) {
+			want := all.Names[n].Held.Sequence
+			switch got := v.Names[n]; {
+			case got == nil:
+				out = append(out, fmt.Sprintf("%s lacks the %s (sequence %d)", base, nameText(n), want))
+			case got.Held.Sequence < want:
+				out = append(out, fmt.Sprintf("%s holds the %s at sequence %d, another host at %d", base, nameText(n), got.Held.Sequence, want))
+			}
+		}
+	}
+	return out
+}
+
+func showCmd(ctx context.Context, c *cmd, args []string) error {
+	c.network()
+	if err := c.parse(args); err != nil {
+		return err
+	}
+	n, err := c.open(ctx, true)
+	if err != nil {
+		return usagef("%v", err)
+	}
+	all, err := n.view(ctx, n.hosts)
+	if err != nil {
+		return err
+	}
+	w := c.stdout
+	fmt.Fprintf(w, "network %s\n  id %x, owner %x, carried as %s\n", n.topic, n.id, all.Owner, vrec.CarryName(n.id))
+	sections := map[string][]*vlook.Kept{}
+	for _, name := range sorted(all) {
+		k := all.Names[name]
+		switch {
+		case k.Withdrawn:
+			sections["withdrawn"] = append(sections["withdrawn"], k)
+		case !vrec.Live(k.Record, all.At):
+			sections["expired"] = append(sections["expired"], k)
+		case k.Waiting:
+			sections["waiting"] = append(sections["waiting"], k)
+		default:
+			sections["force"] = append(sections["force"], k)
+		}
+	}
+	fmt.Fprintf(w, "in force (%d):\n", len(sections["force"]))
+	for _, k := range sections["force"] {
+		describe(w, k)
+	}
+	fmt.Fprintf(w, "routes waiting for their authority (%d):\n", len(sections["waiting"]))
+	for _, k := range sections["waiting"] {
+		describe(w, k)
+	}
+	for _, s := range []string{"withdrawn", "expired"} {
+		fmt.Fprintf(w, "%s (%d):\n", s, len(sections[s]))
+		for _, k := range sections[s] {
+			fmt.Fprintf(w, "  %s, sequence %d\n", nameText(k.Name), k.Held.Sequence)
+		}
+	}
+	fmt.Fprintf(w, "hosts (%d):\n", len(n.hosts))
+	each := map[string]*vlook.View{}
+	for _, rep := range all.Hosts {
+		if rep.Err != nil {
+			fmt.Fprintf(w, "  %s: no answer: %v\n", rep.Base, rep.Err)
+			continue
+		}
+		fmt.Fprintf(w, "  %s: %d records", rep.Base, rep.Records)
+		if v, err := n.view(ctx, []string{rep.Base}); err == nil {
+			each[rep.Base] = v
+			// Asked alone, a host's own refusals show: asked after
+			// another, a record it is behind on is refused as lower.
+			for _, r := range refusals(v.Hosts[0].Refused) {
+				fmt.Fprintf(w, ", %s", r)
+			}
+		}
+		fmt.Fprintln(w)
+	}
+	diff := differences(all, each, n.hosts)
+	fmt.Fprintf(w, "differences between hosts (%d):\n", len(diff))
+	for _, d := range diff {
+		fmt.Fprintf(w, "  %s\n", d)
+	}
+	return nil
+}
+
+func refusals(m map[string]int) []string {
+	var out []string
+	for reason, k := range m {
+		out = append(out, fmt.Sprintf("%d refused as %s", k, reason))
+	}
+	sort.Strings(out)
+	return out
+}
+
+// holder is what a gateway keeps as it takes records one after another.
+type holder struct {
+	held     map[vrec.Name]vrec.Held
+	grants   map[vrec.Name]*vrec.Grant
+	peerings map[vrec.Name]*vrec.Peering
+}
+
+func newHolder(v *vlook.View) *holder {
+	h := &holder{held: map[vrec.Name]vrec.Held{}, grants: map[vrec.Name]*vrec.Grant{}, peerings: map[vrec.Name]*vrec.Peering{}}
+	if v == nil {
+		return h
+	}
+	for n, k := range v.Names {
+		h.held[n] = k.Held
+		if k.Withdrawn {
+			continue
+		}
+		switch r := k.Record.(type) {
+		case *vrec.Grant:
+			h.grants[n] = r
+		case *vrec.Peering:
+			h.peerings[n] = r
+		}
+	}
+	return h
+}
+
+func (h *holder) take(c *vrec.Carried) {
+	h.held[c.Name] = c.Held
+	if c.Decision == vrec.Withdraw {
+		delete(h.grants, c.Name)
+		delete(h.peerings, c.Name)
+		return
+	}
+	switch r := c.Record.(type) {
+	case *vrec.Grant:
+		h.grants[c.Name] = r
+	case *vrec.Peering:
+		h.peerings[c.Name] = r
+	}
+}
+
+func verifyCmd(ctx context.Context, c *cmd, args []string) error {
+	c.network()
+	var files multi
+	c.fs.Var(&files, "in", "a record's carrier to check, a file of bytes or hex; give it once for each, in the order a holder would receive them")
+	if err := c.parse(args); err != nil {
+		return err
+	}
+	n, err := c.open(ctx, false)
+	if err != nil {
+		return usagef("%v", err)
+	}
+	if n.owner == nil {
+		return usagef("-topic-proof and -headers are required: a record is checked against headers")
+	}
+	if len(files) == 0 && len(n.hosts) == 0 {
+		return usagef("name a carrier with -in, or a -host whose answers to check")
+	}
+	bad := 0
+	var view *vlook.View
+	if len(n.hosts) > 0 {
+		// Each host alone, so that a record one host is behind on is not
+		// counted against it as a refusal.
+		for _, base := range n.hosts {
+			v, err := n.view(ctx, []string{base})
+			if err != nil {
+				fmt.Fprintf(c.stdout, "refused %s: no answer: %v\n", base, err)
+				bad++
+				continue
+			}
+			rep := v.Hosts[0]
+			k := 0
+			for _, r := range rep.Refused {
+				k += r
+			}
+			if k > 0 {
+				fmt.Fprintf(c.stdout, "refused %s: %d of %d records: %s\n", base, k, rep.Records, strings.Join(refusals(rep.Refused), ", "))
+				bad++
+				continue
+			}
+			fmt.Fprintf(c.stdout, "good %s: %d records, each checked against headers and the owner %x\n", base, rep.Records, v.Owner)
+		}
+		if view, err = n.view(ctx, n.hosts); err != nil {
+			return err
+		}
+	}
+	h := newHolder(view)
+	ver := &postage.Verifier{Headers: n.headers, Policy: postage.Policy{MinValue: 1}, MaxBytes: vrec.MaxProof}
+	for _, path := range files {
+		proof, err := readBinary(path)
+		if err != nil {
+			return err
+		}
+		st := &vrec.State{Network: n.id, Owner: *n.owner, Now: n.now, Grants: h.grants, Peerings: h.peerings,
+			Held: func(name vrec.Name) *vrec.Held {
+				if held, ok := h.held[name]; ok {
+					return &held
+				}
+				return nil
+			}}
+		got, err := vrec.CheckCarrier(ctx, ver, proof, st)
+		if err != nil {
+			reason := vrec.Reason(err)
+			if reason == "" {
+				reason = "error"
+			}
+			fmt.Fprintf(c.stdout, "refused %s: %s: %v\n", path, reason, err)
+			bad++
+			continue
+		}
+		h.take(got)
+		note := ""
+		if got.Waiting {
+			note = ", waiting for its authority"
+		}
+		fmt.Fprintf(c.stdout, "good %s: %s, sequence %d, until %s: %s%s\n", path, nameText(got.Name), got.Held.Sequence,
+			when(vrec.ExpiryOf(got.Record)), got.Decision, note)
+	}
+	if bad > 0 {
+		return fmt.Errorf("%d refused", bad)
+	}
+	return nil
+}
+
+func exportStatic(ctx context.Context, c *cmd, args []string) error {
+	c.network()
+	c.fs.StringVar(&c.home, "home", "", "the owner's home: the owner signs the file (required)")
+	c.fs.StringVar(&c.out, "out", "", "where the static file is written (required)")
+	c.fs.DurationVar(&c.life, "lifetime", ownerLife, "how long the file lives")
+	c.fs.Uint64Var(&c.seq, "sequence", 0, "the file's sequence (0 = one above the last this home signed)")
+	if err := c.parse(args); err != nil {
+		return err
+	}
+	if c.out == "" {
+		return usagef("-home and -out are required")
+	}
+	n, err := c.open(ctx, true)
+	if err != nil {
+		return usagef("%v", err)
+	}
+	h, err := openHome(c.home, false)
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	if h.id != *n.owner {
+		return fmt.Errorf("this home's identity %x is not the network's owner %x: a gateway takes a static file only from the owner", h.id, *n.owner)
+	}
+	view, err := n.view(ctx, n.hosts)
+	if err != nil {
+		return err
+	}
+	exp, err := expiry(n.now, c.life)
+	if err != nil {
+		return usagef("%v", err)
+	}
+	seq := c.seq
+	if seq == 0 {
+		seq = h.st.Sequences[tableKey(n.id)] + 1
+	}
+	t, left := staticTable(n.id, view.Grants(), view.Routes(), seq, uint64(n.now.Unix()), exp) //nolint:gosec // after 1970
+	for _, l := range left {
+		fmt.Fprintf(c.stderr, "bvpc: left out: %s\n", l)
+	}
+	file, err := vrec.SignTable(ctx, h.w, originator, t)
+	if err != nil {
+		return err
+	}
+	if err := h.keepSequence(tableKey(n.id), seq); err != nil {
+		return err
+	}
+	if err := os.WriteFile(c.out, file, 0o644); err != nil { //nolint:gosec // a public file
+		return err
+	}
+	fmt.Fprintf(c.stdout, "signed by the owner %x: sequence %d, %d grants, %d routes, %d bytes, until %s\n", h.id, seq, len(t.Grants), len(t.Routes), len(file), when(exp))
+	return nil
+}
+
+func exportAssertions(ctx context.Context, c *cmd, args []string) error {
+	c.network()
+	c.fs.StringVar(&c.out, "out", "", "where the RFC 8416 file is written (default: standard output)")
+	if err := c.parse(args); err != nil {
+		return err
+	}
+	n, err := c.open(ctx, true)
+	if err != nil {
+		return usagef("%v", err)
+	}
+	view, err := n.view(ctx, n.hosts)
+	if err != nil {
+		return err
+	}
+	file, skipped, err := assertions(n.id, view.Grants())
+	if err != nil {
+		return err
+	}
+	for _, s := range skipped {
+		fmt.Fprintf(c.stderr, "bvpc: not exported: %s\n", s)
+	}
+	var check any
+	if err := json.Unmarshal(file, &check); err != nil {
+		return errors.New("the file written is not JSON")
+	}
+	if c.out == "" {
+		_, err = c.stdout.Write(file)
+		return err
+	}
+	return writeAtomic(c.out, file, 0o644)
+}

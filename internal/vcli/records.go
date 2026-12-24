@@ -1,0 +1,294 @@
+package vcli
+
+import (
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/netip"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/lightwebinc/bvpc/vrec"
+)
+
+// The lifetimes a record is given when its signer names none: a day for
+// what the owner signs, an hour for a gateway's route record. A record is
+// issued again at half its life.
+const (
+	ownerLife = 24 * time.Hour
+	routeLife = time.Hour
+)
+
+// withdrawnAt is the expiry of a withdrawal: a time long past on every
+// clock, so no holder takes the record as live.
+const withdrawnAt = 1
+
+// multi is a flag given more than once.
+type multi []string
+
+func (m *multi) String() string     { return strings.Join(*m, " ") }
+func (m *multi) Set(s string) error { *m = append(*m, s); return nil }
+
+func parseKey(s, what string) ([33]byte, error) {
+	var k [33]byte
+	b, err := hex.DecodeString(s)
+	if err != nil || len(b) != len(k) {
+		return k, fmt.Errorf("%s is not a key of 66 hex characters", what)
+	}
+	copy(k[:], b)
+	return k, nil
+}
+
+func parseID(s, what string) ([32]byte, error) {
+	var id [32]byte
+	b, err := hex.DecodeString(s)
+	if err != nil || len(b) != len(id) {
+		return id, fmt.Errorf("%s is not 64 hex characters", what)
+	}
+	copy(id[:], b)
+	return id, nil
+}
+
+// parsePrefix reads "PREFIX" or, where a maximum length is read,
+// "PREFIX,MAX". A prefix given without one takes its own length.
+func parsePrefix(s string, withMax bool) (vrec.Prefix, error) {
+	text, maxText, has := strings.Cut(s, ",")
+	p, err := netip.ParsePrefix(text)
+	if err != nil {
+		return vrec.Prefix{}, fmt.Errorf("prefix %q: %w", s, err)
+	}
+	if p.Masked() != p {
+		return vrec.Prefix{}, fmt.Errorf("prefix %q has bits set beyond its length: write %v", s, p.Masked())
+	}
+	out := vrec.Prefix{Prefix: p}
+	switch {
+	case has && !withMax:
+		return out, fmt.Errorf("prefix %q: a route's prefix takes no maximum length", s)
+	case has:
+		if out.MaxLen, err = strconv.Atoi(maxText); err != nil {
+			return out, fmt.Errorf("prefix %q: the maximum length is not a number", s)
+		}
+	case withMax:
+		out.MaxLen = p.Bits()
+	}
+	return out, nil
+}
+
+func parsePrefixes(in []string, withMax bool) ([]vrec.Prefix, error) {
+	if len(in) == 0 {
+		return nil, errors.New("at least one prefix is required")
+	}
+	out := make([]vrec.Prefix, 0, len(in))
+	for _, s := range in {
+		p, err := parsePrefix(s, withMax)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// parseLocator reads "ADDRESS:PORT" or "ADDRESS:PORT,PRIORITY,WEIGHT". A
+// locator given without them takes priority 1 and weight 1.
+func parseLocator(s string) (vrec.Locator, error) {
+	f := strings.Split(s, ",")
+	l := vrec.Locator{Priority: 1, Weight: 1, Transport: vrec.TransportLink}
+	var err error
+	if l.Addr, err = netip.ParseAddrPort(f[0]); err != nil {
+		return l, fmt.Errorf("locator %q: %w", s, err)
+	}
+	if len(f) != 1 && len(f) != 3 {
+		return l, fmt.Errorf("locator %q: ADDRESS:PORT or ADDRESS:PORT,PRIORITY,WEIGHT", s)
+	}
+	if len(f) == 3 {
+		p, perr := strconv.ParseUint(f[1], 10, 8)
+		w, werr := strconv.ParseUint(f[2], 10, 8)
+		if perr != nil || werr != nil {
+			return l, fmt.Errorf("locator %q: priority and weight are 0 to 255", s)
+		}
+		l.Priority, l.Weight = uint8(p), uint8(w)
+	}
+	return l, nil
+}
+
+// expiry is the expiry of a record issued at now for life.
+func expiry(now time.Time, life time.Duration) (uint64, error) {
+	if life < time.Second {
+		return 0, errors.New("a lifetime is at least a second")
+	}
+	return uint64(now.Add(life).Unix()), nil //nolint:gosec // after 1970
+}
+
+// privateAS reports whether an AS number is one a site may choose for
+// itself (RFC 6996).
+func privateAS(as uint32) bool {
+	return (as >= 64512 && as <= 65534) || (as >= 4200000000 && as <= 4294967294)
+}
+
+// grantArgs is what the owner says of one member.
+type grantArgs struct {
+	Member   [33]byte
+	Prefixes []vrec.Prefix
+	// Role is "member" or "border".
+	Role string
+	// AS is the member's AS number; zero is none.
+	AS uint64
+}
+
+// buildGrant is the owner's grant to one member.
+func buildGrant(network [32]byte, a grantArgs, seq, exp uint64) (*vrec.Grant, error) {
+	g := &vrec.Grant{Network: network, Member: a.Member, Prefixes: a.Prefixes, Evidence: vrec.EvidenceGrant, Expiry: exp, Sequence: seq}
+	switch a.Role {
+	case "member", "":
+		g.Role = vrec.RoleGateway
+	case "border":
+		g.Role = vrec.RoleBorder
+	default:
+		return nil, fmt.Errorf("role %q: member or border", a.Role)
+	}
+	if a.AS != 0 {
+		if a.AS > 1<<32-1 || !privateAS(uint32(a.AS)) {
+			return nil, fmt.Errorf("AS number %d is not a private one (64512 to 65534, 4200000000 to 4294967294)", a.AS)
+		}
+		g.AS, g.HasAS = uint32(a.AS), true
+	}
+	if _, err := g.Encode(); err != nil {
+		return nil, err
+	}
+	return g, nil
+}
+
+// routeArgs is what a gateway says of its own prefixes.
+type routeArgs struct {
+	Prefixes   []vrec.Prefix
+	Locators   []vrec.Locator
+	Site       string
+	Preference uint32
+	Tags       []string
+	// OriginAS is the AS the prefixes originate in; zero is none.
+	OriginAS uint64
+	// Peer, when set, makes the route one by peering: the prefixes are the
+	// peer network's, and the gateway is a border gateway.
+	Peer *[32]byte
+}
+
+// buildRoute is a gateway's route record, by its grant or by peering.
+func buildRoute(network [32]byte, gateway [33]byte, a routeArgs, seq, exp uint64) (*vrec.Route, error) {
+	r := &vrec.Route{Network: network, Gateway: gateway, Prefixes: a.Prefixes, Locators: a.Locators, Site: []byte(a.Site),
+		Preference: a.Preference, Authority: []vrec.Authority{{Kind: vrec.EvidenceGrant}}, Expiry: exp, Sequence: seq}
+	if len(a.Locators) == 0 {
+		return nil, errors.New("at least one locator is required")
+	}
+	if a.Peer != nil {
+		r.Authority = []vrec.Authority{{Kind: vrec.EvidencePeering, Evidence: a.Peer[:]}}
+	}
+	if a.OriginAS != 0 {
+		if a.OriginAS > 1<<32-1 {
+			return nil, fmt.Errorf("origin AS %d is out of range", a.OriginAS)
+		}
+		r.OriginAS, r.HasOriginAS = uint32(a.OriginAS), true
+	}
+	for _, t := range a.Tags {
+		r.Tags = append(r.Tags, []byte(t))
+	}
+	if _, err := vrec.NameOf(r); err != nil {
+		return nil, err
+	}
+	if _, err := r.Encode(); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// errClash is a peering refused because the prefixes clash.
+var errClash = errors.New("peering refused: the prefixes clash")
+
+// buildPeering is the owner's peering record with another network. It is
+// refused when a prefix of the import list overlaps a prefix this network
+// has granted to a member: two networks whose prefixes clash do not peer.
+// own are this network's grants in force.
+func buildPeering(network, peer [32]byte, imports []vrec.Prefix, borders [][33]byte, own []*vrec.Grant, seq, exp uint64) (*vrec.Peering, error) {
+	if peer == network {
+		return nil, errors.New("a network does not peer with itself")
+	}
+	var clash []string
+	for _, g := range own {
+		for _, gp := range g.Prefixes {
+			for _, ip := range imports {
+				if gp.Overlaps(ip.Prefix) {
+					clash = append(clash, fmt.Sprintf("%v of the import list overlaps %v granted to %x", ip.Prefix, gp.Prefix, g.Member[:8]))
+				}
+			}
+		}
+	}
+	if len(clash) > 0 {
+		sort.Strings(clash)
+		return nil, fmt.Errorf("%w: %s", errClash, strings.Join(clash, "; "))
+	}
+	p := &vrec.Peering{Network: network, Peer: peer, Import: imports, Borders: borders, Expiry: exp, Sequence: seq}
+	if _, err := p.Encode(); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// withdrawal is the record that withdraws another's name: the same record
+// under a higher sequence, with an expiry that has already passed.
+func withdrawal(r vrec.Record, seq uint64) (vrec.Record, error) {
+	switch v := r.(type) {
+	case *vrec.Grant:
+		c := *v
+		c.Sequence, c.Expiry = seq, withdrawnAt
+		return &c, nil
+	case *vrec.Route:
+		c := *v
+		c.Sequence, c.Expiry = seq, withdrawnAt
+		return &c, nil
+	case *vrec.Peering:
+		c := *v
+		c.Sequence, c.Expiry = seq, withdrawnAt
+		return &c, nil
+	case *vrec.Network:
+		c := *v
+		c.Sequence, c.Expiry = seq, withdrawnAt
+		return &c, nil
+	}
+	return nil, errors.New("no record to withdraw")
+}
+
+func kindName(k uint8) string {
+	switch k {
+	case vrec.KindGrant:
+		return "grant"
+	case vrec.KindRoute:
+		return "route"
+	case vrec.KindNetwork:
+		return "network"
+	case vrec.KindPeering:
+		return "peering"
+	}
+	return fmt.Sprintf("kind %d", k)
+}
+
+// nameText is a name as a person reads it.
+func nameText(n vrec.Name) string {
+	switch n.Kind {
+	case vrec.KindGrant:
+		return fmt.Sprintf("grant to %x", n.Subject)
+	case vrec.KindRoute:
+		if n.Authority == vrec.EvidencePeering {
+			return fmt.Sprintf("route of %x for peer %x", n.Subject, n.Peer)
+		}
+		return fmt.Sprintf("route of %x", n.Subject)
+	case vrec.KindPeering:
+		return fmt.Sprintf("peering with %x", n.Peer)
+	}
+	return "network record"
+}
+
+func when(u uint64) string {
+	return time.Unix(int64(min(u, 1<<62)), 0).UTC().Format(time.RFC3339) //nolint:gosec // bounded
+}
