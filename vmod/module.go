@@ -21,6 +21,13 @@ import (
 	"github.com/lightwebinc/bvpc/vrec"
 )
 
+// ProveTimeout bounds the proof of the networks' owners at mount, and
+// SweepEvery is how often expired records are dropped.
+const (
+	ProveTimeout = 5 * time.Second
+	SweepEvery   = time.Hour
+)
+
 // Build is the version the host logs; a binary sets it.
 var Build = "unversioned"
 
@@ -58,7 +65,7 @@ func Mount(host bmodule.Host, c *Config, overlayTopics []string, journal Journal
 			m.Preset("bvpc_admitted_total", map[string]string{"kind": kind, "decision": d})
 		}
 	}
-	for _, why := range []string{"replaced", "refused", "evicted"} {
+	for _, why := range []string{"replaced", "refused", "evicted", "expired"} {
 		m.Preset("bvpc_dropped_total", map[string]string{"why": why})
 	}
 	m.Preset("bvpc_journal_lines_total", nil)
@@ -93,8 +100,9 @@ func Mount(host bmodule.Host, c *Config, overlayTopics []string, journal Journal
 		return nil, err
 	}
 	m.Gauge("bvpc_networks", func() float64 { return float64(len(c.Networks)) })
-	m.Gauge("bvpc_names", func() float64 { n, _ := ls.Index.Counts(ls.o.Now()); return float64(n) })
-	m.Gauge("bvpc_records", func() float64 { _, n := ls.Index.Counts(ls.o.Now()); return float64(n) })
+	m.Gauge("bvpc_names", func() float64 { n, _, _ := ls.Index.Counts(ls.o.Now()); return float64(n) })
+	m.Gauge("bvpc_stored", func() float64 { _, n, _ := ls.Index.Counts(ls.o.Now()); return float64(n) })
+	m.Gauge("bvpc_records", func() float64 { _, _, n := ls.Index.Counts(ls.o.Now()); return float64(n) })
 	topics := map[string]bmodule.TopicManager{}
 	topicNames := make([]string, 0, len(c.Networks))
 	for _, n := range c.Networks {
@@ -118,6 +126,12 @@ func Mount(host bmodule.Host, c *Config, overlayTopics []string, journal Journal
 	if supplied {
 		headersLine = "supplied"
 	}
+	// The owners are proven now, so a wrong proof shows at start. Headers
+	// that are not ready do not stop the start: the first record tries
+	// again.
+	pctx, cancel := context.WithTimeout(context.Background(), ProveTimeout)
+	ls.Prove(pctx)
+	cancel()
 	host.Log("bvpc module mounted", map[string]any{"topics": strings.Join(topicNames, ","), "lookup": vrec.LookupService, "headers": headersLine,
 		"terms": terms, "priced": "none", "min_stamp_sat": c.MinStamp, "build": Build})
 	return out, nil
@@ -138,6 +152,23 @@ func (m *Mounted) Close() error {
 // closes what Mount opened.
 func (m *Mounted) Start(ctx context.Context) error {
 	defer func() { _ = m.Close() }()
+	done := make(chan struct{})
+	defer func() { <-done }()
+	go func() {
+		defer close(done)
+		t := time.NewTicker(SweepEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if m.LS.Restored() {
+					m.LS.Sweep(ctx)
+				}
+			}
+		}
+	}()
 	if m.Front == nil {
 		<-ctx.Done()
 		return nil

@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
@@ -70,6 +71,9 @@ type Question struct {
 	// identifier differs has lost the state the mark was counted in, and
 	// answers from the beginning.
 	Host string `json:"host,omitempty"`
+	// Cursor continues an answer that was cut at a bound: the Next of its
+	// last record, with Host set to that record's.
+	Cursor string `json:"cursor,omitempty"`
 	// Limit bounds the records of one answer; zero is DefaultLimit.
 	Limit int `json:"limit,omitempty"`
 }
@@ -124,7 +128,10 @@ func (q *Question) IDs() (network [32]byte, gateway [33]byte, err error) {
 	if q.Limit < 0 || q.Limit > MaxLimit {
 		return network, gateway, fmt.Errorf("%w: limit over %d", ErrQuestion, MaxLimit)
 	}
-	if q.Q == QNetwork && (q.After != 0 || q.Host != "") {
+	if len(q.Cursor) > 32 || len(q.Host) > 32 {
+		return network, gateway, fmt.Errorf("%w: cursor or host too long", ErrQuestion)
+	}
+	if q.Q == QNetwork && (q.After != 0 || q.Host != "" || q.Cursor != "") {
 		return network, gateway, fmt.Errorf("%w: %s takes no mark", ErrQuestion, q.Q)
 	}
 	return network, gateway, nil
@@ -143,8 +150,9 @@ type Context struct {
 	// Withdrawn is a record that has withdrawn its name (QChanges only).
 	Withdrawn bool `json:"withdrawn,omitempty"`
 	// More, on the last record of an answer, says the answer was cut at a
-	// bound: ask again after this record's mark.
-	More bool `json:"more,omitempty"`
+	// bound, and Next is the cursor to ask again with.
+	More bool   `json:"more,omitempty"`
+	Next string `json:"next,omitempty"`
 }
 
 // Item is one record of an answer: its stamp proof (the carrier, its sheet
@@ -154,6 +162,16 @@ type Item struct {
 	Context Context
 }
 
+// MaxBody bounds the body of one answer as a client reads it: the answer's
+// bytes written as a JSON array of numbers, the widest form a host writes,
+// and room for the contexts.
+const MaxBody = 4*(MaxAnswerBytes+vrec.MaxProof) + 1<<20
+
+// ErrIncomplete is a host whose answer stopped before its end: it failed
+// part way, broke a bound, or went past the page bound. What it gave
+// before that was kept.
+var ErrIncomplete = errors.New("vlook: the host's answer is incomplete")
+
 // Client asks hosts for records.
 type Client struct {
 	// Headers is the asker's own header source. Required by Collect.
@@ -161,21 +179,40 @@ type Client struct {
 	// MinValue is the least face value of a record's stamp the asker takes.
 	MinValue uint64
 	// Hosts is how a base URL's addresses are reached; nil asks the
-	// addresses the name resolves to.
+	// addresses the name resolves to. Its MaxBody, when zero, is set to
+	// MaxBody, so no answer is read past that.
 	Hosts *hostset.Client
 	// Now is the asker's clock; time.Now when nil.
 	Now func() time.Time
 	// MaxPages bounds the pages asked of one host for one question; zero
 	// is 64.
 	MaxPages int
+
+	once sync.Once
 }
 
-// Ask asks one host one question and returns one answer, unchecked.
+func (c *Client) hosts() *hostset.Client {
+	c.once.Do(func() {
+		if c.Hosts == nil {
+			c.Hosts = &hostset.Client{}
+		}
+		if c.Hosts.MaxBody == 0 {
+			c.Hosts.MaxBody = MaxBody
+		}
+	})
+	return c.Hosts
+}
+
+// Ask asks one host one question and returns one answer, unchecked but
+// within the bounds of an answer: the body is read no further than
+// MaxBody, and an answer with more records than the question's limit, a
+// proof over vrec.MaxProof or more than MaxAnswerBytes of proofs is an
+// error.
 func (c *Client) Ask(ctx context.Context, base string, q Question) ([]Item, error) {
 	if _, _, err := q.IDs(); err != nil {
 		return nil, err
 	}
-	answers, err := lookup.Query(ctx, c.Hosts, base, lookup.Question{Service: vrec.LookupService, Query: q})
+	answers, err := lookup.Query(ctx, c.hosts(), base, lookup.Question{Service: vrec.LookupService, Query: q})
 	if err != nil {
 		return nil, err
 	}
@@ -183,11 +220,23 @@ func (c *Client) Ask(ctx context.Context, base string, q Question) ([]Item, erro
 		return nil, fmt.Errorf("vlook: %s did not answer", base)
 	}
 	outs := answers[0].Answer.Outputs
-	if len(outs) > MaxLimit {
-		return nil, fmt.Errorf("vlook: %s answered %d records, over %d", base, len(outs), MaxLimit)
+	limit := q.Limit
+	if limit == 0 {
+		limit = DefaultLimit
+	}
+	if len(outs) > limit {
+		return nil, fmt.Errorf("vlook: %s answered %d records, over the %d asked for", base, len(outs), limit)
 	}
 	items := make([]Item, 0, len(outs))
-	for _, o := range outs {
+	size := 0
+	for i, o := range outs {
+		if len(o.Beef) > vrec.MaxProof {
+			return nil, fmt.Errorf("vlook: %s answered a proof of %d bytes, over %d", base, len(o.Beef), vrec.MaxProof)
+		}
+		// A host answers at least one record, whatever its size.
+		if size += len(o.Beef); i > 0 && size > MaxAnswerBytes {
+			return nil, fmt.Errorf("vlook: %s answered more than %d bytes of proofs", base, MaxAnswerBytes)
+		}
 		it := Item{Proof: o.Beef}
 		if len(o.Context) > 0 {
 			if err := json.Unmarshal(o.Context, &it.Context); err != nil {
@@ -199,36 +248,61 @@ func (c *Client) Ask(ctx context.Context, base string, q Question) ([]Item, erro
 	return items, nil
 }
 
-// All asks one host a question page after page until the host says there
-// is no more, and returns every record, unchecked, with the last mark and
-// host identifier seen (q's own when the answer is empty).
-func (c *Client) All(ctx context.Context, base string, q Question) ([]Item, Context, error) {
+// Pages asks one host a question page after page and hands each page to
+// each as it arrives, so the caller holds one page at a time. It returns
+// the highest mark seen and the host's identifier (q's own when nothing
+// came). An error of each stops it and is returned. A host that fails
+// after its first page, or answers more than MaxPages pages, is an error
+// that wraps ErrIncomplete: the pages before it were handed over.
+func (c *Client) Pages(ctx context.Context, base string, q Question, each func([]Item) error) (Context, error) {
 	last := Context{Mark: q.After, Host: q.Host}
 	pages := c.MaxPages
 	if pages <= 0 {
 		pages = 64
 	}
-	var all []Item
-	for range pages {
+	for page := range pages {
 		items, err := c.Ask(ctx, base, q)
 		if err != nil {
-			return nil, last, err
+			if page > 0 {
+				err = fmt.Errorf("%w: %w", ErrIncomplete, err)
+			}
+			return last, err
 		}
 		if len(items) == 0 {
-			return all, last, nil
+			return last, nil
 		}
-		all = append(all, items...)
+		for _, it := range items {
+			last.Mark = max(last.Mark, it.Context.Mark)
+		}
 		end := items[len(items)-1].Context
-		if end.Mark <= q.After && end.More {
-			return nil, last, fmt.Errorf("vlook: %s does not advance its mark", base)
+		last.Host = end.Host
+		if err := each(items); err != nil {
+			return last, err
 		}
-		last = Context{Mark: end.Mark, Host: end.Host}
 		if !end.More {
-			return all, last, nil
+			return last, nil
 		}
-		q.After, q.Host = end.Mark, end.Host
+		if end.Next == "" || end.Next == q.Cursor {
+			return last, fmt.Errorf("%w: %s says there is more and gives no new cursor", ErrIncomplete, base)
+		}
+		q.Cursor, q.Host = end.Next, end.Host
 	}
-	return nil, last, fmt.Errorf("vlook: %s answered more than %d pages", base, pages)
+	return last, fmt.Errorf("%w: %s answered more than %d pages", ErrIncomplete, base, pages)
+}
+
+// All is Pages into one list: every record a host answers, unchecked. On
+// an error that wraps ErrIncomplete the records before it are returned
+// with it. It holds every page at once: at most MaxPages answers.
+func (c *Client) All(ctx context.Context, base string, q Question) ([]Item, Context, error) {
+	var all []Item
+	last, err := c.Pages(ctx, base, q, func(items []Item) error {
+		all = append(all, items...)
+		return nil
+	})
+	if err != nil && !errors.Is(err, ErrIncomplete) {
+		return nil, last, err
+	}
+	return all, last, err
 }
 
 // Request is what Collect is asked.
@@ -253,17 +327,33 @@ type Request struct {
 // HostReport is what one host contributed.
 type HostReport struct {
 	Base string
-	// Err is why the host gave nothing, or nil.
+	// Err is why the host gave nothing, or gave only part (Incomplete),
+	// or nil.
 	Err error
+	// Incomplete is a host whose answer stopped before its end. The
+	// records it gave before that were checked and count.
+	Incomplete bool
 	// Records is how many records the host answered, and Refused how many
 	// of them did not pass, by reason. A lower sequence here is a host that
 	// is behind another.
 	Records int
 	Refused map[string]int
 	// Mark and Host are where the host's answer ended, for a later
-	// QChanges.
+	// QChanges. They are not to be used when the answer is incomplete.
 	Mark uint64
 	Host string
+}
+
+// Conflict is two different records under one name and one sequence. Only
+// the signer can make them: it signed both. The view keeps the one it saw
+// first.
+type Conflict struct {
+	Name     vrec.Name
+	Sequence uint64
+	// Kept is the hash of the record the view keeps, and Other the hash
+	// of the one it refused, which Host answered.
+	Kept, Other [32]byte
+	Host        string
 }
 
 // Kept is one record of a view.
@@ -289,14 +379,85 @@ type View struct {
 	Names map[vrec.Name]*Kept
 	// Hosts is one report a host asked, in the order asked.
 	Hosts []HostReport
+	// Conflicts are the names two hosts answered different records for
+	// under one sequence.
+	Conflicts []Conflict
+}
+
+// collect is one Collect at work.
+type collect struct {
+	v        *View
+	r        *Request
+	ver      *postage.Verifier
+	deferred []deferred
+}
+
+// deferred is a route record refused for now because no grant to its
+// gateway was in the view yet: another host may still give the grant.
+type deferred struct {
+	proof []byte
+	host  int
+}
+
+func (c *collect) held(n vrec.Name) *vrec.Held {
+	if k := c.v.Names[n]; k != nil {
+		h := k.Held
+		return &h
+	}
+	if c.r.Held != nil {
+		return c.r.Held(n)
+	}
+	return nil
+}
+
+// check runs vrec.CheckCarrier on one proof and files the result. It
+// reports the reason of a refusal, or "".
+func (c *collect) check(ctx context.Context, proof []byte, base string) (reason string, notYet bool) {
+	v := c.v
+	st := &vrec.State{Network: v.Network, Owner: v.Owner, Now: v.At, Held: c.held, Peerings: v.peerings(c.r.Peerings)}
+	got, err := vrec.CheckCarrier(ctx, c.ver, proof, st)
+	if err != nil {
+		var ref *vrec.Refusal
+		if !errors.As(err, &ref) {
+			return "error", false
+		}
+		if ref.Reason == vrec.ReasonDifferent {
+			if e, perr := vrec.Peek(proof); perr == nil {
+				if rec, rerr := e.Record(); rerr == nil {
+					if n, nerr := vrec.NameOf(rec); nerr == nil && c.held(n) != nil {
+						v.Conflicts = append(v.Conflicts, Conflict{Name: n, Sequence: vrec.SequenceOf(rec), Kept: c.held(n).Hash, Other: vrec.Hash(e.Body), Host: base})
+					}
+				}
+			}
+		}
+		return ref.Reason, ref.NotYet
+	}
+	switch got.Decision {
+	case vrec.Take:
+		v.Names[got.Name] = &Kept{Carried: got, Proof: proof}
+	case vrec.Withdraw:
+		v.Names[got.Name] = &Kept{Carried: got, Proof: proof, Withdrawn: true}
+	case vrec.Same:
+		// The record the asker's own floor names: the view holds it too.
+		if v.Names[got.Name] == nil {
+			v.Names[got.Name] = &Kept{Carried: got, Proof: proof, Withdrawn: !vrec.Live(got.Record, v.At)}
+		}
+	}
+	return "", false
 }
 
 // Collect asks every host for all the records of a network, checks each
-// carrier with vrec.CheckCarrier against the asker's own headers and the
-// proven owner, and keeps for each name the highest sequence any host
-// gave. A host that fails, or that serves older records, does not hold the
-// view back while another host answers. It fails only when the owner is not
-// proven or no host answers.
+// page as it arrives with vrec.CheckCarrier against the asker's own
+// headers and the proven owner, and keeps for each name the highest
+// sequence any host gave. A host that fails, that serves older records,
+// or whose answer is cut short does not hold the view back while another
+// host answers: what it gave and what it did not is in its report. Collect
+// fails only when the owner is not proven or no host gives an answer.
+//
+// The asker keeps no record of stamps used: several hosts answer the same
+// carrier, and a carrier asked for again is not a replay. So a signer that
+// uses one stamp for several records is refused by the hosts, which keep
+// that record, and not by the asker.
 func (c *Client) Collect(ctx context.Context, r Request) (*View, error) {
 	if c.Headers == nil {
 		return nil, errors.New("vlook: no header source")
@@ -313,65 +474,52 @@ func (c *Client) Collect(ctx context.Context, r Request) (*View, error) {
 		now = c.Now()
 	}
 	v := &View{Network: r.Network, Owner: topic.Owner, At: now, Names: map[vrec.Name]*Kept{}}
-	held := func(n vrec.Name) *vrec.Held {
-		if k := v.Names[n]; k != nil {
-			h := k.Held
-			return &h
-		}
-		if r.Held != nil {
-			return r.Held(n)
-		}
-		return nil
-	}
-	// The verifier keeps no record of stamps used: several hosts answer
-	// the same carrier, and a carrier asked for again is not a replay.
-	ver := &postage.Verifier{Headers: c.Headers, Policy: postage.Policy{MinValue: c.MinValue}, MaxBytes: vrec.MaxProof}
+	w := &collect{v: v, r: &r, ver: &postage.Verifier{Headers: c.Headers, Policy: postage.Policy{MinValue: c.MinValue}, MaxBytes: vrec.MaxProof}}
 	q := Question{Q: QChanges, Network: hex.EncodeToString(r.Network[:]), Limit: MaxLimit}
 	answered := 0
 	var errs []error
-	for _, base := range r.Hosts {
+	for i, base := range r.Hosts {
 		rep := HostReport{Base: base, Refused: map[string]int{}}
-		items, last, err := c.All(ctx, base, q)
-		if err != nil {
+		gave := false
+		last, err := c.Pages(ctx, base, q, func(items []Item) error {
+			gave = true
+			rep.Records += len(items)
+			// The owner's records first, as a host orders them: a route
+			// is read only once its gateway's grant is in the view.
+			sort.SliceStable(items, func(i, j int) bool { return !isRoute(items[i].Proof) && isRoute(items[j].Proof) })
+			for _, it := range items {
+				reason, notYet := w.check(ctx, it.Proof, base)
+				switch {
+				case reason == "":
+				case notYet && (reason == vrec.ReasonAuthority || reason == vrec.ReasonPeering) && len(w.deferred) < MaxLimit:
+					w.deferred = append(w.deferred, deferred{it.Proof, i})
+				default:
+					rep.Refused[reason]++
+				}
+			}
+			return nil
+		})
+		rep.Mark, rep.Host = last.Mark, last.Host
+		switch {
+		case err == nil:
+			answered++
+		case errors.Is(err, ErrIncomplete) && gave:
+			answered++
+			rep.Err, rep.Incomplete = err, true
+		default:
 			rep.Err = err
 			errs = append(errs, err)
-			v.Hosts = append(v.Hosts, rep)
-			continue
-		}
-		answered++
-		rep.Records, rep.Mark, rep.Host = len(items), last.Mark, last.Host
-		// Owner records first: a route by peering is read only once this
-		// network's peering record for its peer is held. Whether a route
-		// has its authority is judged when every host has answered.
-		sort.SliceStable(items, func(i, j int) bool { return !isRoute(items[i].Proof) && isRoute(items[j].Proof) })
-		for _, it := range items {
-			st := &vrec.State{Network: r.Network, Owner: v.Owner, Now: now, Held: held, Peerings: v.peerings(nil)}
-			got, err := vrec.CheckCarrier(ctx, ver, it.Proof, st)
-			if err != nil {
-				reason := vrec.Reason(err)
-				if reason == "" {
-					reason = "error"
-				}
-				rep.Refused[reason]++
-				continue
-			}
-			switch got.Decision {
-			case vrec.Take:
-				v.Names[got.Name] = &Kept{Carried: got, Proof: it.Proof}
-			case vrec.Withdraw:
-				v.Names[got.Name] = &Kept{Carried: got, Proof: it.Proof, Withdrawn: true}
-			case vrec.Same:
-				// The record the asker's own floor names: the view holds
-				// it too.
-				if v.Names[got.Name] == nil {
-					v.Names[got.Name] = &Kept{Carried: got, Proof: it.Proof, Withdrawn: !vrec.Live(got.Record, now)}
-				}
-			}
 		}
 		v.Hosts = append(v.Hosts, rep)
 	}
 	if answered == 0 {
 		return nil, fmt.Errorf("vlook: no host answered: %w", errors.Join(errs...))
+	}
+	// A route one host gave before another host gave its grant.
+	for _, d := range w.deferred {
+		if reason, _ := w.check(ctx, d.proof, r.Hosts[d.host]); reason != "" {
+			v.Hosts[d.host].Refused[reason]++
+		}
 	}
 	v.authorize(r.Peerings)
 	return v, nil
