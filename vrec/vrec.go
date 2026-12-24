@@ -1,6 +1,7 @@
 // Package vrec holds the signed records of a virtual network: the network
-// record, the member grant, the route record and the peering record, each in
-// an envelope its signer signs.
+// record, the member grant, the route record and the peering record; and
+// the transit record of a station that carries between networks. Each
+// travels in an envelope its signer signs.
 //
 // Every record is a deterministic CBOR map (bcommon cbor) with unsigned
 // integer keys, read through bcommon record; docs/records.md gives each
@@ -12,6 +13,8 @@
 //	network  "gwn" 0x01: what every gateway of a network agrees on (kind 4)
 //	peering  "gwp" 0x01: what a network accepts from another, and what it
 //	                     opens to it                          (kind 5)
+//	transit  "gws" 0x01: a transit station's locators, relations and
+//	                     terms                                (kind 6)
 //
 // The envelope, the grant and the route record are the ones of bgateway's
 // static file. A grant or a route record written here has the bytes it has
@@ -51,6 +54,13 @@
 // holds a grant with the role border in the network: the grant makes it a
 // member, the peering records give it the prefixes.
 //
+// A transit record names the topic it travels on (key 1) where the other
+// records name their network: a transit operator's own provable topic, one
+// topic per operator. It is signed by the station it names, which is the
+// topic's owner. A route record names the transit stations it may be
+// reached through by a via locator: a locator with key 7, the station's
+// key, whose address is the station's.
+//
 // # Checks
 //
 // Check runs the record-level checks on one envelope, in a fixed order, and
@@ -77,6 +87,7 @@ const (
 	MagicRoute    = "gwo\x01"
 	MagicNetwork  = "gwn\x01"
 	MagicPeering  = "gwp\x01"
+	MagicTransit  = "gws\x01"
 )
 
 // ProtocolName and KeyID name the key that signs an envelope:
@@ -104,6 +115,8 @@ const (
 	MaxTerms     = 1024
 	MaxEndpoint  = 255
 	MaxBorders   = 16
+	// MaxRelations bounds a transit record's relations.
+	MaxRelations = 8
 	// MaxSignature bounds a DER signature.
 	MaxSignature = 72
 	// MaxIgnorableKey is the highest key a reader may ignore.
@@ -136,6 +149,7 @@ const (
 	KindRoute   uint8 = 3 // one route record, signed by its gateway
 	KindNetwork uint8 = 4 // the network record, signed by the owner
 	KindPeering uint8 = 5 // one peering record, signed by the owner
+	KindTransit uint8 = 6 // one transit record, signed by its station
 
 	// Address families: the Internet's address family numbers.
 	FamilyIPv4 uint8 = 1
@@ -153,7 +167,16 @@ const (
 
 	// Locator transports.
 	TransportLink uint8 = 1 // the sealed unicast link, a TCP stream
+
+	// Relations a transit station offers.
+	RelationCustomer uint8 = 1 // carries a neighbor's traffic onward, for pay
+	RelationPeer     uint8 = 2 // carries between the two parties' own customers
 )
+
+// DefaultHopLimit is the hop limit a sender sets on a batch it sends
+// through transit when it has no reason to choose another. The hop carrier
+// carries it; this package does not write one.
+const DefaultHopLimit = 4
 
 // DefaultPreference is a route's preference when its writer has no reason
 // to choose another.
@@ -236,8 +259,15 @@ type Locator struct {
 	Priority  uint8
 	Weight    uint8
 	Transport uint8
-	Extra     cbor.Map
+	// Via, when not zero, makes this a via locator of a route record: the
+	// gateway is reached through the transit station of this key, at the
+	// station's address Addr. A transit record's locators have none.
+	Via   [33]byte
+	Extra cbor.Map
 }
+
+// HasVia reports whether the locator is a via locator.
+func (l *Locator) HasVia() bool { return l.Via != [33]byte{} }
 
 // Authority is one piece of evidence a route shows for its prefixes.
 type Authority struct {
@@ -324,7 +354,42 @@ type Peering struct {
 	Extra    cbor.Map
 }
 
-// Record is one of the four records: *Grant, *Route, *Network or *Peering.
+// Transit is a transit record: Station forwards batches of others'
+// networks between its neighbors, is reached at Locators, and offers
+// Relations on Terms. Topic is the transit operator's topic the record
+// travels on; it stands where the other records name their network.
+type Transit struct {
+	Topic    [32]byte
+	Station  [33]byte
+	Locators []Locator
+	// Relations are the relations offered: RelationCustomer,
+	// RelationPeer, or a value this reader does not know.
+	Relations []uint8
+	Terms     Terms
+	// AS is the station's AS number; HasAS says whether it is given. It is
+	// given with evidence of kind 2 or 3 (or one this reader does not
+	// know), and evidence is given only with it.
+	AS           uint32
+	HasAS        bool
+	Evidence     uint8
+	EvidenceData []byte
+	Expiry       uint64 // unix seconds
+	Sequence     uint64
+	Extra        cbor.Map
+}
+
+// Offers reports whether the station offers a relation.
+func (t *Transit) Offers(rel uint8) bool {
+	for _, r := range t.Relations {
+		if r == rel {
+			return true
+		}
+	}
+	return false
+}
+
+// Record is one of the five records: *Grant, *Route, *Network, *Peering
+// or *Transit.
 type Record interface {
 	// Kind is the envelope kind the record travels under.
 	Kind() uint8
@@ -345,12 +410,16 @@ func (*Network) Kind() uint8 { return KindNetwork }
 // Kind is KindPeering.
 func (*Peering) Kind() uint8 { return KindPeering }
 
+// Kind is KindTransit.
+func (*Transit) Kind() uint8 { return KindTransit }
+
 func (g *Grant) head() ([32]byte, uint64, uint64)   { return g.Network, g.Expiry, g.Sequence }
 func (r *Route) head() ([32]byte, uint64, uint64)   { return r.Network, r.Expiry, r.Sequence }
 func (n *Network) head() ([32]byte, uint64, uint64) { return n.Network, n.Expiry, n.Sequence }
 func (p *Peering) head() ([32]byte, uint64, uint64) { return p.Network, p.Expiry, p.Sequence }
+func (t *Transit) head() ([32]byte, uint64, uint64) { return t.Topic, t.Expiry, t.Sequence }
 
-// NetworkOf is the network a record names.
+// NetworkOf is the network a record names: for a transit record, its topic.
 func NetworkOf(r Record) [32]byte { n, _, _ := r.head(); return n }
 
 // ExpiryOf is a record's expiry, in unix seconds.

@@ -149,7 +149,10 @@ func (g *Grant) Encode() ([]byte, error) {
 	return encode(m)
 }
 
-func (l Locator) value() (cbor.Value, error) {
+// value writes a locator. A via locator is taken only in a route record,
+// and never one through the route's own gateway: self is that gateway, and
+// nil for a transit record's locators, which have none.
+func (l Locator) value(self *[33]byte) (cbor.Value, error) {
 	a := l.Addr.Addr()
 	switch {
 	case !l.Addr.IsValid() || a.Is4In6() || a.Zone() != "" || l.Addr.Port() == 0:
@@ -157,8 +160,41 @@ func (l Locator) value() (cbor.Value, error) {
 	case l.Transport == 0 || l.Transport == 255:
 		return nil, fmt.Errorf("%w: a reserved transport", ErrField)
 	}
-	return withExtra(cbor.Map{kv(1, uint64(famOf(a))), kv(2, a.AsSlice()), kv(3, uint64(l.Addr.Port())),
-		kv(4, uint64(l.Priority)), kv(5, uint64(l.Weight)), kv(6, uint64(l.Transport))}, l.Extra, 6)
+	m := cbor.Map{kv(1, uint64(famOf(a))), kv(2, a.AsSlice()), kv(3, uint64(l.Addr.Port())),
+		kv(4, uint64(l.Priority)), kv(5, uint64(l.Weight)), kv(6, uint64(l.Transport))}
+	if l.HasVia() {
+		if err := checkVia(l.Via, self); err != nil {
+			return nil, err
+		}
+		m = append(m, kv(7, bytes.Clone(l.Via[:])))
+	}
+	return withExtra(m, l.Extra, 7)
+}
+
+// checkVia holds a via locator's key: a valid key, in a route record, not
+// the route's own gateway.
+func checkVia(via [33]byte, self *[33]byte) error {
+	switch {
+	case self == nil:
+		return fmt.Errorf("%w: a transit record's locator names no station to go through", ErrField)
+	case via == *self:
+		return fmt.Errorf("%w: a gateway is not its own transit", ErrField)
+	}
+	return checkKey(via, "via")
+}
+
+func locatorList(ls []Locator, self *[33]byte) ([]cbor.Value, error) {
+	if len(ls) == 0 {
+		return nil, fmt.Errorf("%w: no locator", ErrField)
+	}
+	return list(len(ls), MaxLocators, "locators", func(i int) (cbor.Value, error) { return ls[i].value(self) })
+}
+
+func (t *Terms) value() (cbor.Value, error) {
+	if len(t.Door) > MaxTerms || len(t.Endpoint) > MaxEndpoint {
+		return nil, fmt.Errorf("%w: terms too long", ErrField)
+	}
+	return withExtra(cbor.Map{kv(1, bytes.Clone(nonNil(t.Door))), kv(2, t.Endpoint)}, t.Extra, 2)
 }
 
 // Encode writes the route record.
@@ -173,7 +209,7 @@ func (r *Route) Encode() ([]byte, error) {
 	if len(r.Locators) == 0 || len(r.Authority) == 0 {
 		return nil, fmt.Errorf("%w: a route needs a locator and an authority", ErrField)
 	}
-	ls, err := list(len(r.Locators), MaxLocators, "locators", func(i int) (cbor.Value, error) { return r.Locators[i].value() })
+	ls, err := locatorList(r.Locators, &r.Gateway)
 	if err != nil {
 		return nil, err
 	}
@@ -213,10 +249,7 @@ func (r *Route) Encode() ([]byte, error) {
 		m = append(m, kv(6, bytes.Clone(r.Site)))
 	}
 	if t := r.Terms; t != nil {
-		if len(t.Door) > MaxTerms || len(t.Endpoint) > MaxEndpoint {
-			return nil, fmt.Errorf("%w: terms too long", ErrField)
-		}
-		tm, err := withExtra(cbor.Map{kv(1, bytes.Clone(nonNil(t.Door))), kv(2, t.Endpoint)}, t.Extra, 2)
+		tm, err := t.value()
 		if err != nil {
 			return nil, err
 		}
@@ -326,4 +359,63 @@ func (p *Peering) Encode() ([]byte, error) {
 		return nil, err
 	}
 	return encode(m)
+}
+
+// Encode writes the transit record.
+func (t *Transit) Encode() ([]byte, error) {
+	if err := checkKey(t.Station, "station"); err != nil {
+		return nil, err
+	}
+	ls, err := locatorList(t.Locators, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(t.Relations) == 0 {
+		return nil, fmt.Errorf("%w: a transit record offers a relation", ErrField)
+	}
+	rs, err := list(len(t.Relations), MaxRelations, "relations", func(i int) (cbor.Value, error) {
+		if r := t.Relations[i]; r == 0 || r == 255 {
+			return nil, fmt.Errorf("%w: a reserved relation", ErrField)
+		}
+		return uint64(t.Relations[i]), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	tm, err := t.Terms.value()
+	if err != nil {
+		return nil, err
+	}
+	if err := t.checkEvidence(); err != nil {
+		return nil, err
+	}
+	if t.Expiry == 0 || t.Sequence == 0 {
+		return nil, fmt.Errorf("%w: a transit record needs an expiry and a sequence", ErrField)
+	}
+	m := cbor.Map{kv(0, []byte(MagicTransit)), kv(1, t.Topic[:]), kv(2, t.Station[:]), kv(3, ls), kv(4, rs), kv(5, tm),
+		kv(9, t.Expiry), kv(10, t.Sequence)}
+	if t.HasAS {
+		m = append(m, kv(6, uint64(t.AS)), kv(7, uint64(t.Evidence)), kv(8, bytes.Clone(t.EvidenceData)))
+	}
+	if m, err = withExtra(m, t.Extra, 10); err != nil {
+		return nil, err
+	}
+	return encode(m)
+}
+
+// checkEvidence holds a transit record's AS number and its evidence
+// together: both or neither, the evidence of a kind that binds an AS number
+// (not a grant's, not peering) and 1 to MaxEvidence bytes.
+func (t *Transit) checkEvidence() error {
+	switch {
+	case !t.HasAS:
+		if t.AS != 0 || t.Evidence != 0 || len(t.EvidenceData) != 0 {
+			return fmt.Errorf("%w: an AS number or evidence without the other", ErrField)
+		}
+	case t.Evidence == 0 || t.Evidence == 255 || t.Evidence == EvidenceGrant || t.Evidence == EvidencePeering:
+		return fmt.Errorf("%w: an AS number by evidence kind %d", ErrField, t.Evidence)
+	case len(t.EvidenceData) == 0 || len(t.EvidenceData) > MaxEvidence:
+		return fmt.Errorf("%w: evidence of %d bytes, 1 to %d", ErrField, len(t.EvidenceData), MaxEvidence)
+	}
+	return nil
 }

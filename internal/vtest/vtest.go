@@ -276,6 +276,15 @@ func Peering(net, peer [32]byte, imp, export string, border [33]byte, seq, expir
 	return p
 }
 
+// Transit is a transit station's record under a transit topic: one
+// locator, the customer relation, and terms.
+func Transit(topic [32]byte, station [33]byte, seq, expiry uint64) *vrec.Transit {
+	return &vrec.Transit{Topic: topic, Station: station,
+		Locators:  []vrec.Locator{{Addr: netip.MustParseAddrPort("[2001:db8:fffe::1]:8750"), Priority: 1, Weight: 1, Transport: vrec.TransportLink}},
+		Relations: []uint8{vrec.RelationCustomer}, Terms: vrec.Terms{Endpoint: "https://transit.example/channel"},
+		Expiry: expiry, Sequence: seq}
+}
+
 // NetworkRecord is a network's record.
 func NetworkRecord(n *Net, seq, expiry uint64) *vrec.Network {
 	sheet, _, _ := postage.ParseTopicName(n.Topic)

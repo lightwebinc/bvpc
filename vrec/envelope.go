@@ -122,7 +122,7 @@ func Parse(env []byte) (*Envelope, error) {
 	if err := checkKey(e.Signer, "signer"); err != nil {
 		return nil, err
 	}
-	if e.Kind < KindGrant || e.Kind > KindPeering {
+	if e.Kind < KindGrant || e.Kind > KindTransit {
 		return nil, fmt.Errorf("%w: %d", ErrKind, e.Kind)
 	}
 	return e, nil

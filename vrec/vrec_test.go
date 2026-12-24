@@ -53,16 +53,19 @@ func readHex(t testing.TB, name string) []byte {
 
 // The vectors' values, as tools/vectors/gen.py has them.
 var (
-	sheetX    = hex.EncodeToString(sum("bvpc vector sheet x"))
-	sheetY    = hex.EncodeToString(sum("bvpc vector sheet y"))
-	controlX  = "tm_pt_" + sheetX + "_2"
-	netX      = [32]byte(sum("tm_pt_" + sheetX + "_1"))
-	netY      = [32]byte(sum("tm_pt_" + sheetY + "_1"))
-	_, owner  = keyOf(0x11)
-	_, ownerY = keyOf(0x12)
-	_, gwA    = keyOf(0x21)
-	_, gwB    = keyOf(0x22)
-	now       = time.Unix(1800000000, 0)
+	sheetX     = hex.EncodeToString(sum("bvpc vector sheet x"))
+	sheetY     = hex.EncodeToString(sum("bvpc vector sheet y"))
+	controlX   = "tm_pt_" + sheetX + "_2"
+	netX       = [32]byte(sum("tm_pt_" + sheetX + "_1"))
+	netY       = [32]byte(sum("tm_pt_" + sheetY + "_1"))
+	_, owner   = keyOf(0x11)
+	_, ownerY  = keyOf(0x12)
+	_, gwA     = keyOf(0x21)
+	_, gwB     = keyOf(0x22)
+	_, station = keyOf(0x31)
+	sheetT     = hex.EncodeToString(sum("bvpc vector sheet t"))
+	topicT     = [32]byte(sum("tm_pt_" + sheetT + "_1"))
+	now        = time.Unix(1800000000, 0)
 )
 
 const vecExpiry = 1900000000
@@ -113,6 +116,31 @@ func vecPeering() *Peering {
 		Export: []Prefix{gp("2001:db8:a::/48", 64)}, Borders: [][33]byte{gwB}, Expiry: vecExpiry, Sequence: 2}
 }
 
+// vecRouteVia is the grant's gateway reached directly and through the
+// transit station.
+func vecRouteVia() *Route {
+	via := lo("[2001:db8:fffe::1]:8750", 2, 1)
+	via.Via = station
+	return &Route{Network: netX, Gateway: gwA, Prefixes: []Prefix{rp("2001:db8:a:1::/64")},
+		Locators: []Locator{lo("[2001:db8:ffff::a]:8750", 1, 1), via}, Site: []byte("a"), Preference: DefaultPreference,
+		Authority: []Authority{{Kind: EvidenceGrant}}, Expiry: vecExpiry, Sequence: 6}
+}
+
+func vecTransit() *Transit {
+	return &Transit{Topic: topicT, Station: station,
+		Locators:  []Locator{lo("[2001:db8:fffe::1]:8750", 1, 1), lo("192.0.2.31:8750", 2, 1)},
+		Relations: []uint8{RelationPeer, RelationCustomer},
+		Terms:     Terms{Door: []byte{1}, Endpoint: "https://transit.example/channel"},
+		AS:        64500, HasAS: true, Evidence: EvidenceAttestation, EvidenceData: []byte("rsc stand-in"),
+		Expiry: vecExpiry, Sequence: 1}
+}
+
+func vecTransitPlain() *Transit {
+	return &Transit{Topic: topicT, Station: station, Locators: []Locator{lo("[2001:db8:fffe::1]:8750", 0, 1)},
+		Relations: []uint8{RelationCustomer}, Expiry: vecExpiry, Sequence: 2,
+		Extra: cbor.Map{{Key: uint64(24), Val: []byte("later")}}}
+}
+
 // vecPeeringFar is the peer's record of the pair, signed by the peer's
 // owner: it opens its prefix no longer than a /56.
 func vecPeeringFar() *Peering {
@@ -144,6 +172,9 @@ func vectors() []vector {
 		{"peering", vecPeering(), 0x11},
 		{"peering-far", vecPeeringFar(), 0x12},
 		{"peering-closed", vecPeeringClosed(), 0x12},
+		{"route-via", vecRouteVia(), 0x21},
+		{"transit", vecTransit(), 0x31},
+		{"transit-plain", vecTransitPlain(), 0x31},
 	}
 }
 
@@ -226,8 +257,11 @@ func TestVectors(t *testing.T) {
 			}
 			s := state()
 			s.Stamp = id
-			if v.signer == 0x12 {
+			switch v.signer {
+			case 0x12:
 				s.Network, s.Owner = netY, ownerY
+			case 0x31:
+				s.Network, s.Owner = topicT, station
 			}
 			c, err := Check(env, s)
 			if err != nil {
@@ -765,12 +799,14 @@ func TestUnknownKeys(t *testing.T) {
 	g := vecGrant()
 	g.Extra, g.Prefixes[0].Extra = extra(11), extra(5)
 	r := vecRoute()
-	r.Extra, r.Prefixes[0].Extra, r.Locators[0].Extra, r.Authority[0].Extra, r.Terms.Extra = extra(63), extra(5), extra(7), extra(3), extra(3)
+	r.Extra, r.Prefixes[0].Extra, r.Locators[0].Extra, r.Authority[0].Extra, r.Terms.Extra = extra(63), extra(5), extra(8), extra(3), extra(3)
 	n := vecNetwork()
 	n.Extra, n.Group.Extra = extra(10), extra(4)
 	p := vecPeering()
 	p.Extra, p.Import[0].Extra, p.Export[0].Extra = extra(8), extra(63), extra(5)
-	for _, rec := range []Record{g, r, n, p} {
+	tr := vecTransit()
+	tr.Extra, tr.Locators[0].Extra, tr.Terms.Extra = extra(11), extra(8), extra(3)
+	for _, rec := range []Record{g, r, n, p, tr} {
 		plainBody, _ := vectorOf(rec).Encode()
 		b, err := rec.Encode()
 		if err != nil {
@@ -820,6 +856,8 @@ func vectorOf(r Record) Record {
 		return vecRoute()
 	case *Network:
 		return vecNetwork()
+	case *Transit:
+		return vecTransit()
 	}
 	return vecPeering()
 }
@@ -1054,7 +1092,8 @@ func TestSizes(t *testing.T) {
 	p := &Peering{Network: netX, Peer: netY, Import: []Prefix{gp("::/0", 0)}, Borders: [][33]byte{gwB}, Expiry: 1, Sequence: 1}
 	n := vecNetwork()
 	n.ControlTopic, n.Group.Hall, n.Expiry = "tm_pt_"+sheetX+"_1", "a_abcdefghij", 1
-	for _, rec := range []Record{g, r, n, p} {
+	tr := &Transit{Topic: topicT, Station: station, Locators: []Locator{lo("192.0.2.1:1", 0, 0)}, Relations: []uint8{1}, Expiry: 1, Sequence: 1}
+	for _, rec := range []Record{g, r, n, p, tr} {
 		b, err := rec.Encode()
 		if err != nil {
 			t.Fatal(err)
@@ -1072,8 +1111,17 @@ func TestSizes(t *testing.T) {
 	g.EvidenceData, g.Evidence, g.AS, g.HasAS, g.Expiry, g.Sequence = make([]byte, MaxEvidence), 2, 1<<32-1, true, 1<<63, 1<<63
 	r.Locators, r.Authority = nil, nil
 	for i := range 16 {
-		r.Locators = append(r.Locators, lo("[2001:db8::1]:65535", uint8(i+24), 255)) //nolint:gosec // small
+		l := lo("[2001:db8::1]:65535", uint8(i+24), 255) //nolint:gosec // small
+		l.Via = station
+		r.Locators = append(r.Locators, l)
+		tr.Locators = append(tr.Locators, lo("[2001:db8::1]:65535", uint8(i+24), 255)) //nolint:gosec // small
 	}
+	tr.Locators = tr.Locators[1:]
+	for i := range MaxRelations - 1 {
+		tr.Relations = append(tr.Relations, uint8(i+2)) //nolint:gosec // small
+	}
+	tr.Terms = Terms{Door: make([]byte, MaxTerms), Endpoint: strings.Repeat("x", MaxEndpoint)}
+	tr.AS, tr.HasAS, tr.Evidence, tr.EvidenceData, tr.Expiry, tr.Sequence = 1<<32-1, true, 254, make([]byte, MaxEvidence), 1<<63, 1<<63
 	for i := range 8 {
 		r.Authority = append(r.Authority, Authority{Kind: uint8(i + 24), Evidence: make([]byte, MaxEvidence)}) //nolint:gosec // small
 	}
@@ -1089,7 +1137,7 @@ func TestSizes(t *testing.T) {
 	}
 	n.ControlTopic, n.Group.Hall = "tm_pt_"+sheetX+"_4294967295", strings.Repeat("a", MaxHall)
 	n.SizeLimit, n.Period, n.Derivation, n.Expiry, n.Sequence = 9000, MaxPeriod, 255, 1<<63, 1<<63
-	for _, rec := range []Record{g, r, n, p} {
+	for _, rec := range []Record{g, r, n, p, tr} {
 		b, err := rec.Encode()
 		if err != nil {
 			t.Fatal(err)

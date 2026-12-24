@@ -25,7 +25,7 @@ import (
 	"github.com/lightwebinc/bvpc/vrec"
 )
 
-// The five questions.
+// The six questions.
 const (
 	// QNetwork asks for the network record of a network.
 	QNetwork = "network"
@@ -43,10 +43,14 @@ const (
 	// it: a route by peering needs the peer's record as well as its own
 	// network's.
 	QPeering = "peering"
+	// QTransit asks for the one transit record of a station, under the
+	// transit operator's topic: a sender asks it of the station a via
+	// locator names.
+	QTransit = "transit"
 )
 
 // Classes are the questions, in the order the terms document lists them.
-var Classes = []string{QNetwork, QRecords, QGateway, QChanges, QPeering}
+var Classes = []string{QNetwork, QRecords, QGateway, QChanges, QPeering, QTransit}
 
 // The bounds of one answer. A host answers at least one record.
 const (
@@ -62,9 +66,11 @@ var ErrQuestion = errors.New("vlook: bad question")
 
 // Question is one question to ls_bvpc.
 type Question struct {
-	// Q is the question: QNetwork, QRecords, QGateway, QChanges or QPeering.
+	// Q is the question: QNetwork, QRecords, QGateway, QChanges, QPeering
+	// or QTransit.
 	Q string `json:"q"`
-	// Network is the network's TopicID, 64 hex characters.
+	// Network is the network's TopicID, 64 hex characters; for QTransit,
+	// the transit operator's topic.
 	Network string `json:"network"`
 	// Gateway is a gateway's identity key, 66 hex characters: QGateway
 	// only.
@@ -73,6 +79,9 @@ type Question struct {
 	// only. Network is the network whose owner signed the record, and Peer
 	// the network the record is about.
 	Peer string `json:"peer,omitempty"`
+	// Station is a transit station's identity key, 66 hex characters:
+	// QTransit only.
+	Station string `json:"station,omitempty"`
 	// After is a mark: the answer holds records the host marked after it.
 	// Zero starts from the beginning. QRecords and QChanges page by it.
 	After uint64 `json:"after,omitempty"`
@@ -113,7 +122,7 @@ func lowerHex(s string, n int) ([]byte, bool) {
 }
 
 // IDs checks the question and returns its network and, for QGateway, its
-// gateway key.
+// gateway key, or for QTransit, its station key.
 func (q *Question) IDs() (network [32]byte, gateway [33]byte, err error) {
 	n, ok := lowerHex(q.Network, 32)
 	if !ok {
@@ -127,6 +136,15 @@ func (q *Question) IDs() (network [32]byte, gateway [33]byte, err error) {
 			return network, gateway, fmt.Errorf("%w: gateway is not 66 lowercase hex characters", ErrQuestion)
 		}
 		copy(gateway[:], g)
+	case QTransit:
+		st, ok := lowerHex(q.Station, 33)
+		if !ok {
+			return network, gateway, fmt.Errorf("%w: station is not 66 lowercase hex characters", ErrQuestion)
+		}
+		if q.Gateway != "" {
+			return network, gateway, fmt.Errorf("%w: %s takes no gateway", ErrQuestion, q.Q)
+		}
+		copy(gateway[:], st)
 	case QNetwork, QRecords, QChanges, QPeering:
 		if q.Gateway != "" {
 			return network, gateway, fmt.Errorf("%w: %s takes no gateway", ErrQuestion, q.Q)
@@ -140,8 +158,11 @@ func (q *Question) IDs() (network [32]byte, gateway [33]byte, err error) {
 	if len(q.Cursor) > 32 || len(q.Host) > 32 {
 		return network, gateway, fmt.Errorf("%w: cursor or host too long", ErrQuestion)
 	}
-	if (q.Q == QNetwork || q.Q == QPeering) && (q.After != 0 || q.Host != "" || q.Cursor != "") {
+	if (q.Q == QNetwork || q.Q == QPeering || q.Q == QTransit) && (q.After != 0 || q.Host != "" || q.Cursor != "") {
 		return network, gateway, fmt.Errorf("%w: %s takes no mark", ErrQuestion, q.Q)
+	}
+	if q.Q != QTransit && q.Station != "" {
+		return network, gateway, fmt.Errorf("%w: %s takes no station", ErrQuestion, q.Q)
 	}
 	switch p, ok := lowerHex(q.Peer, 32); {
 	case q.Q != QPeering && q.Peer != "":
@@ -582,13 +603,49 @@ type PeerRequest struct {
 // answered and hold no such record. It fails when the owner is not proven
 // or no host answers.
 func (c *Client) PeerRecord(ctx context.Context, r PeerRequest) (*Kept, []HostReport, error) {
+	want := vrec.Name{Network: r.Network, Kind: vrec.KindPeering, Peer: r.About}
+	q := Question{Q: QPeering, Network: hex.EncodeToString(r.Network[:]), Peer: hex.EncodeToString(r.About[:]), Limit: 1}
+	return c.one(ctx, r.OwnerProof, r.Hosts, r.Held, want, q)
+}
+
+// TransitRequest is what TransitRecord is asked.
+type TransitRequest struct {
+	// Topic is the transit operator's topic the record travels on, and
+	// OwnerProof that topic's ownership proof, which names the station.
+	Topic      [32]byte
+	OwnerProof []byte
+	// Station is the transit station's identity key: the key a via
+	// locator names.
+	Station [33]byte
+	// Hosts are the base URLs of overlay hosts that carry Topic.
+	Hosts []string
+	// Held returns the sequence and hash the asker already keeps for the
+	// record's name, or nil. A nil function holds nothing.
+	Held func(vrec.Name) *vrec.Held
+}
+
+// TransitRecord asks every host for the transit record of Station under
+// Topic, checks each answer as PeerRecord does, under the owner Topic's
+// proof names, and keeps the highest sequence any host gave. A record
+// signed by a station that is not the topic's owner is refused
+// (wrong_signer). The record comes back as it stands: in force, expired,
+// or withdrawn.
+func (c *Client) TransitRecord(ctx context.Context, r TransitRequest) (*Kept, []HostReport, error) {
+	want := vrec.Name{Network: r.Topic, Kind: vrec.KindTransit, Subject: r.Station}
+	q := Question{Q: QTransit, Network: hex.EncodeToString(r.Topic[:]), Station: hex.EncodeToString(r.Station[:]), Limit: 1}
+	return c.one(ctx, r.OwnerProof, r.Hosts, r.Held, want, q)
+}
+
+// one asks every host a question whose answer is the one record named
+// want, checked under the owner proof names.
+func (c *Client) one(ctx context.Context, proof []byte, hosts []string, held func(vrec.Name) *vrec.Held, want vrec.Name, q Question) (*Kept, []HostReport, error) {
 	if c.Headers == nil {
 		return nil, nil, errors.New("vlook: no header source")
 	}
-	if len(r.Hosts) == 0 {
+	if len(hosts) == 0 {
 		return nil, nil, errors.New("vlook: no host to ask")
 	}
-	topic, err := vrec.ProveOwner(ctx, c.Headers, r.OwnerProof, r.Network)
+	topic, err := vrec.ProveOwner(ctx, c.Headers, proof, want.Network)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -596,13 +653,11 @@ func (c *Client) PeerRecord(ctx context.Context, r PeerRequest) (*Kept, []HostRe
 	if c.Now != nil {
 		now = c.Now()
 	}
-	want := vrec.Name{Network: r.Network, Kind: vrec.KindPeering, Peer: r.About}
-	v := &View{Network: r.Network, Owner: topic.Owner, At: now, Names: map[vrec.Name]*Kept{}}
-	w := &collect{v: v, r: &Request{Held: r.Held}, ver: &postage.Verifier{Headers: c.Headers, Policy: postage.Policy{MinValue: c.MinValue}, MaxBytes: vrec.MaxProof}}
-	q := Question{Q: QPeering, Network: hex.EncodeToString(r.Network[:]), Peer: hex.EncodeToString(r.About[:]), Limit: 1}
+	v := &View{Network: want.Network, Owner: topic.Owner, At: now, Names: map[vrec.Name]*Kept{}}
+	w := &collect{v: v, r: &Request{Held: held}, ver: &postage.Verifier{Headers: c.Headers, Policy: postage.Policy{MinValue: c.MinValue}, MaxBytes: vrec.MaxProof}}
 	answered := 0
 	var errs []error
-	for _, base := range r.Hosts {
+	for _, base := range hosts {
 		rep := HostReport{Base: base, Refused: map[string]int{}}
 		items, err := c.Ask(ctx, base, q)
 		if err != nil {
@@ -616,7 +671,7 @@ func (c *Client) PeerRecord(ctx context.Context, r PeerRequest) (*Kept, []HostRe
 		for _, it := range items {
 			// A host answers the one record asked for: anything else it
 			// gives is not taken, whatever it is.
-			if e, err := vrec.Peek(it.Proof); err != nil || e.Kind != vrec.KindPeering {
+			if e, err := vrec.Peek(it.Proof); err != nil || e.Kind != want.Kind {
 				rep.Refused[vrec.ReasonKind]++
 				continue
 			} else if rec, err := e.Record(); err != nil {
@@ -715,6 +770,17 @@ func (v *View) Peerings() []*vrec.Peering {
 	for _, k := range v.live() {
 		if p, ok := k.Record.(*vrec.Peering); ok {
 			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// Transits are the transit records in force.
+func (v *View) Transits() []*vrec.Transit {
+	var out []*vrec.Transit
+	for _, k := range v.live() {
+		if t, ok := k.Record.(*vrec.Transit); ok {
+			out = append(out, t)
 		}
 	}
 	return out

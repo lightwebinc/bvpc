@@ -38,8 +38,8 @@ type Deleter interface {
 // Decisions are the decisions an admitted carrier is counted by.
 var Decisions = []string{vrec.Take.String(), vrec.Same.String(), vrec.Withdraw.String()}
 
-// Kinds name the four records in the admission counter.
-var Kinds = map[uint8]string{vrec.KindGrant: "grant", vrec.KindRoute: "route", vrec.KindNetwork: "network", vrec.KindPeering: "peering"}
+// Kinds name the five records in the admission counter.
+var Kinds = map[uint8]string{vrec.KindGrant: "grant", vrec.KindRoute: "route", vrec.KindNetwork: "network", vrec.KindPeering: "peering", vrec.KindTransit: "transit"}
 
 // Options build a Service.
 type Options struct {
@@ -601,7 +601,7 @@ func (s *Service) choose(q *vlook.Question, most int) (out []found, top uint64, 
 	st := s.Index.State(id, [33]byte{}, now)
 	peer := q.PeerID()
 	for class := from; class <= classWithdrawn && len(out) <= most; class++ {
-		if (q.Q == vlook.QNetwork || q.Q == vlook.QPeering) && class != classOwner {
+		if (q.Q == vlook.QNetwork || q.Q == vlook.QPeering || q.Q == vlook.QTransit) && class != classOwner {
 			break
 		}
 		start := after
@@ -625,6 +625,10 @@ func (s *Service) choose(q *vlook.Question, most int) (out []found, top uint64, 
 				if r.Name.Kind != vrec.KindPeering || r.Name.Peer != peer {
 					return true
 				}
+			case vlook.QTransit:
+				if r.Name.Kind != vrec.KindTransit || r.Name.Subject != gw {
+					return true
+				}
 			}
 			is := classOwner
 			switch rt, route := r.Record.(*vrec.Route); {
@@ -632,7 +636,7 @@ func (s *Service) choose(q *vlook.Question, most int) (out []found, top uint64, 
 				// A withdrawal answers the two questions an asker keeps a
 				// record by: without it the asker would go on using the
 				// record it holds.
-				if q.Q != vlook.QChanges && q.Q != vlook.QPeering {
+				if q.Q != vlook.QChanges && q.Q != vlook.QPeering && q.Q != vlook.QTransit {
 					return true
 				}
 				if route {

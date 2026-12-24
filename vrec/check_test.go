@@ -66,7 +66,7 @@ func TestEnvelopeForm(t *testing.T) {
 		{"kind 0", func(m cbor.Map) cbor.Map { return set(m, 1, uint64(0)) }, record.ErrRange},
 		{"kind 255", func(m cbor.Map) cbor.Map { return set(m, 1, uint64(255)) }, record.ErrRange},
 		{"kind 1, a table", func(m cbor.Map) cbor.Map { return set(m, 1, uint64(1)) }, ErrKind},
-		{"kind 6", func(m cbor.Map) cbor.Map { return set(m, 1, uint64(6)) }, ErrKind},
+		{"kind 7", func(m cbor.Map) cbor.Map { return set(m, 1, uint64(7)) }, ErrKind},
 		{"kind 200", func(m cbor.Map) cbor.Map { return set(m, 1, uint64(200)) }, ErrKind},
 		{"no body", func(m cbor.Map) cbor.Map { return del(m, 2) }, record.ErrMissing},
 		{"empty body", func(m cbor.Map) cbor.Map { return set(m, 2, []byte{}) }, record.ErrRange},
@@ -289,12 +289,14 @@ func TestNameOf(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The peer's two records are one name: the second replaces the first.
-		if prev, ok := names[n]; ok && v.signer != 0x12 {
+		// The peer's two records are one name, and so are the gateway's
+		// route with and without a via locator and the two transit
+		// records: the second replaces the first.
+		if prev, ok := names[n]; ok && v.signer != 0x12 && v.name != "route-via" && v.name != "transit-plain" {
 			t.Fatalf("%s and %s share a name", prev, v.name)
 		}
 		names[n] = v.name
-		if n.Network != NetworkOf(v.rec) || (n.Network != netX) != (v.signer == 0x12) || n.Kind != v.rec.Kind() {
+		if n.Network != NetworkOf(v.rec) || (n.Network != netX) != (v.signer == 0x12 || v.signer == 0x31) || n.Kind != v.rec.Kind() {
 			t.Fatalf("%s: %+v", v.name, n)
 		}
 	}
@@ -323,6 +325,15 @@ func TestNameOf(t *testing.T) {
 	p.Peer = [32]byte{7}
 	if same(p, vecPeering()) {
 		t.Fatal("peering names")
+	}
+	// A transit record is named by its topic and its station.
+	if n, _ := NameOf(vecTransit()); n != (Name{Network: topicT, Kind: KindTransit, Subject: station}) {
+		t.Fatalf("transit: %+v", n)
+	}
+	tr := vecTransit()
+	tr.Station = gwA
+	if same(tr, vecTransit()) || !same(vecTransitPlain(), vecTransit()) {
+		t.Fatal("transit names")
 	}
 	// No authority but a grant and peering names a route record, so a
 	// gateway has no names beyond its own and its owner's peers.
@@ -717,7 +728,7 @@ func FuzzDecodeGrant(f *testing.F) {
 }
 
 func FuzzDecodeRoute(f *testing.F) {
-	fuzzRecord(f, KindRoute, "route.body.hex", "route-peering.body.hex", "refuse-route-site-none.body.hex")
+	fuzzRecord(f, KindRoute, "route.body.hex", "route-peering.body.hex", "refuse-route-site-none.body.hex", "route-via.body.hex", "refuse-route-via-self.body.hex")
 }
 
 func FuzzDecodeNetwork(f *testing.F) {
@@ -730,7 +741,8 @@ func FuzzDecodePeering(f *testing.F) {
 
 func FuzzCheck(f *testing.F) {
 	fuzzSeeds(f, "grant.hex", "grant-border.hex", "route.hex", "route-peering.hex", "network.hex", "peering.hex",
-		"peering-far.hex", "peering-closed.hex", "refuse-route-site.hex", "refuse-route-export.hex")
+		"peering-far.hex", "peering-closed.hex", "refuse-route-site.hex", "refuse-route-export.hex",
+		"route-via.hex", "transit.hex", "transit-plain.hex", "refuse-transit-signer.hex")
 	f.Fuzz(func(t *testing.T, b []byte) {
 		e, err := Parse(b)
 		if err != nil {

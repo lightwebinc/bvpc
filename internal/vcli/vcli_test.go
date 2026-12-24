@@ -65,17 +65,68 @@ func TestParse(t *testing.T) {
 	if _, err := parsePrefix("2001:db8::/32,48", false); err == nil {
 		t.Error("a route's prefix with a maximum length: read")
 	}
-	l, err := parseLocator("[2001:db8:ffff::a]:8750,2,3")
+	l, err := parseLocator("[2001:db8:ffff::a]:8750,2,3", true)
 	if err != nil || l.Priority != 2 || l.Weight != 3 || l.Addr != netip.MustParseAddrPort("[2001:db8:ffff::a]:8750") {
 		t.Fatalf("%+v %v", l, err)
 	}
-	if l, err = parseLocator("192.0.2.1:8750"); err != nil || l.Priority != 1 || l.Weight != 1 {
+	if l, err = parseLocator("192.0.2.1:8750", true); err != nil || l.Priority != 1 || l.Weight != 1 {
 		t.Fatalf("%+v %v", l, err)
 	}
 	for _, bad := range []string{"2001:db8::1", "192.0.2.1:8750,1", "192.0.2.1:8750,1,900"} {
-		if _, err := parseLocator(bad); err == nil {
+		if _, err := parseLocator(bad, true); err == nil {
 			t.Errorf("%q: read", bad)
 		}
+	}
+	viaKey := key(0x31)
+	via := hex.EncodeToString(viaKey[:])
+	if l, err = parseLocator("[2001:db8:fffe::1]:8750,2,1,"+via, true); err != nil || l.Via != key(0x31) || l.Priority != 2 {
+		t.Fatalf("a via locator: %+v %v", l, err)
+	}
+	for _, bad := range []string{"[2001:db8:fffe::1]:8750,2,1," + via[:64], "[2001:db8:fffe::1]:8750,2,1,zz", "[2001:db8:fffe::1]:8750,2,1,a,b", "[2001:db8:fffe::1]:8750," + via} {
+		if _, err := parseLocator(bad, true); err == nil {
+			t.Errorf("%q: read", bad)
+		}
+	}
+	if _, err := parseLocator("[2001:db8:fffe::1]:8750,2,1,"+via, false); err == nil {
+		t.Error("a via locator where none is read")
+	}
+}
+
+func TestBuildTransit(t *testing.T) {
+	topic, st := [32]byte{3}, key(0x31)
+	loc, _ := parseLocator("[2001:db8:fffe::1]:8750", false)
+	tr, err := buildTransit(topic, st, transitArgs{Locators: []vrec.Locator{loc}, Endpoint: "https://transit.example/channel"}, 1, vtest.Later)
+	if err != nil || len(tr.Relations) != 1 || tr.Relations[0] != vrec.RelationCustomer || tr.HasAS {
+		t.Fatalf("%+v %v", tr, err)
+	}
+	if n, _ := vrec.NameOf(tr); n != (vrec.Name{Network: topic, Kind: vrec.KindTransit, Subject: st}) {
+		t.Fatalf("name %+v", n)
+	}
+	tr, err = buildTransit(topic, st, transitArgs{Locators: []vrec.Locator{loc}, Relations: []string{"peer", "customer"}, AS: 64500, EvidenceKind: 2, Evidence: []byte("x")}, 1, vtest.Later)
+	if err != nil || !tr.Offers(vrec.RelationPeer) || !tr.HasAS || tr.Evidence != vrec.EvidenceAttestation {
+		t.Fatalf("%+v %v", tr, err)
+	}
+	viaLoc := loc
+	viaLoc.Via = key(0x22)
+	for name, a := range map[string]transitArgs{
+		"no locator":            {},
+		"a via locator":         {Locators: []vrec.Locator{viaLoc}},
+		"an unknown relation":   {Locators: []vrec.Locator{loc}, Relations: []string{"sibling"}},
+		"a relation twice":      {Locators: []vrec.Locator{loc}, Relations: []string{"peer", "peer"}},
+		"evidence without AS":   {Locators: []vrec.Locator{loc}, EvidenceKind: 2, Evidence: []byte("x")},
+		"AS without evidence":   {Locators: []vrec.Locator{loc}, AS: 64500},
+		"AS by evidence kind 1": {Locators: []vrec.Locator{loc}, AS: 64500, EvidenceKind: 1, Evidence: []byte("x")},
+		"AS with no bytes":      {Locators: []vrec.Locator{loc}, AS: 64500, EvidenceKind: 3},
+		"AS of 33 bits":         {Locators: []vrec.Locator{loc}, AS: 1 << 32, EvidenceKind: 2, Evidence: []byte("x")},
+		"endpoint too long":     {Locators: []vrec.Locator{loc}, Endpoint: strings.Repeat("x", 256)},
+	} {
+		if _, err := buildTransit(topic, st, a, 1, vtest.Later); err == nil {
+			t.Errorf("%s: built", name)
+		}
+	}
+	w, err := withdrawal(tr, 2)
+	if err != nil || vrec.Live(w, vtest.Now) || vrec.SequenceOf(w) != 2 {
+		t.Fatalf("withdrawal: %v", err)
 	}
 }
 
@@ -126,7 +177,7 @@ func TestBuildGrant(t *testing.T) {
 
 func TestBuildRoute(t *testing.T) {
 	net, peer := [32]byte{1}, [32]byte{2}
-	loc, _ := parseLocator("[2001:db8:ffff::a]:8750")
+	loc, _ := parseLocator("[2001:db8:ffff::a]:8750", true)
 	a := routeArgs{Prefixes: prefixes(t, false, "2001:db8:a:1::/64"), Locators: []vrec.Locator{loc}, Site: "a", Preference: 100, Tags: []string{"blue"}}
 	r, err := buildRoute(net, key(0x21), a, 1, 2_000_000_000)
 	if err != nil || len(r.Authority) != 1 || r.Authority[0].Kind != vrec.EvidenceGrant {
@@ -194,7 +245,7 @@ func TestPeeringClash(t *testing.T) {
 func TestWithdrawal(t *testing.T) {
 	net := [32]byte{1}
 	g := vtest.Grant(net, key(0x21), "2001:db8:a::/48", 64, 4, vtest.Later)
-	loc, _ := parseLocator("[2001:db8:ffff::a]:8750")
+	loc, _ := parseLocator("[2001:db8:ffff::a]:8750", true)
 	rt, _ := buildRoute(net, key(0x21), routeArgs{Prefixes: prefixes(t, false, "2001:db8:a:1::/64"), Locators: []vrec.Locator{loc}}, 2, vtest.Later)
 	p, _ := buildPeering(net, [32]byte{2}, prefixes(t, true, "2001:db8:b::/48"), prefixes(t, true, "2001:db8:a::/48"), [][33]byte{key(0x22)}, nil, 1, vtest.Later)
 	for _, r := range []vrec.Record{g, rt, p, &vrec.Network{Network: net, Sequence: 1, Expiry: vtest.Later}} {
@@ -269,7 +320,7 @@ func TestStaticTable(t *testing.T) {
 	g2, _ := vrec.DecodeGrant(readVector(t, "grant-border.body.hex"))
 	r1, _ := vrec.DecodeRoute(readVector(t, "route.body.hex"))
 	r2, _ := vrec.DecodeRoute(readVector(t, "route-peering.body.hex"))
-	loc, _ := parseLocator("[2001:db8:ffff::b]:8750")
+	loc, _ := parseLocator("[2001:db8:ffff::b]:8750", true)
 	r3, err := buildRoute(g2.Network, g2.Member, routeArgs{Prefixes: prefixes(t, false, "2001:db8:e:1::/64"), Locators: []vrec.Locator{loc}, Preference: 100}, 9, 1900000000)
 	if err != nil {
 		t.Fatal(err)

@@ -10,8 +10,9 @@ import (
 type Name struct {
 	Network [32]byte
 	Kind    uint8
-	// Subject is the member of a grant or the gateway of a route record;
-	// zero for a network record and a peering record.
+	// Subject is the member of a grant, the gateway of a route record or
+	// the station of a transit record; zero for a network record and a
+	// peering record.
 	Subject [33]byte
 	// Authority is a route record's authority kind; zero otherwise.
 	Authority uint8
@@ -38,6 +39,8 @@ func NameOf(r Record) (Name, error) {
 		return Name{Network: v.Network, Kind: KindNetwork}, nil
 	case *Peering:
 		return Name{Network: v.Network, Kind: KindPeering, Peer: v.Peer}, nil
+	case *Transit:
+		return Name{Network: v.Topic, Kind: KindTransit, Subject: v.Station}, nil
 	case *Route:
 		if len(v.Authority) != 1 {
 			return Name{}, fmt.Errorf("%w: a route record shows one authority, not %d", ErrField, len(v.Authority))
