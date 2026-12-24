@@ -1,0 +1,4 @@
+#!/bin/sh
+# The APNIC proof of concept fetches a CRL as "rsync URI FILE"; map the
+# lab base to the local directory in RSC_REPO.
+exec /usr/bin/rsync "$(printf '%s' "$1" | sed "s|^rsync://rpki.example/repo/|$RSC_REPO/|")" "$2"

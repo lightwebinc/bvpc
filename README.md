@@ -51,6 +51,8 @@ sets it.
 - [docs/stock-routers.md](docs/stock-routers.md): a validator cache and a
   stock BGP router fed from the assertion export, the policy, and what the
   rig measured.
+- [docs/rsc.md](docs/rsc.md): a lab trust anchor and an RPKI Signed
+  Checklist over a binding, checked by two validators.
 
 ## License
 

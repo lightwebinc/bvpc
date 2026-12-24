@@ -4,7 +4,7 @@ export GOWORK := off
 # How long each Fuzz target runs under `make fuzz`.
 FUZZTIME ?= 30s
 
-.PHONY: all build test test-race vet lint fuzz vectors vectors-check sizes bgw-verify routers
+.PHONY: all build test test-race vet lint fuzz vectors vectors-check sizes bgw-verify routers rsc
 
 all: vet test
 
@@ -64,3 +64,9 @@ bgw-verify:
 # `make test`. DIR, when given, is an empty directory that keeps the run.
 routers:
 	test/routers/run.sh $(DIR)
+
+# The RSC lab trial: a lab trust anchor, an RSC over a binding, checked by
+# Routinator and rpki-client (docs/rsc.md). Needs those tools; not part of
+# `make test`.
+rsc:
+	test/rsc/run.sh
