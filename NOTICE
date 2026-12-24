@@ -1,0 +1,91 @@
+bvpc
+Copyright 2026 Lightweb Inc. (https://lightweb.net)
+
+=========================================================================
+
+This software holds the signed records of a virtual network carried in
+unmined BSV carrier transactions: the network record, the member grant,
+the route record and the peering record, with the checks a holder makes
+before it uses one.
+
+This product includes software developed at Lightweb Inc. and licensed
+under the Apache License, Version 2.0 (see LICENSE).
+
+=========================================================================
+Third-Party Standards
+
+This software reads and writes objects conforming to published standards
+maintained by BSV Blockchain:
+
+  BRC-42:  BSV Key Derivation Scheme (BKDS)
+  BRC-43:  Security Levels, Protocol IDs, Key IDs and Counterparties
+  BSV Blockchain Standards Repository
+  https://github.com/bsv-blockchain/BRCs/
+
+=========================================================================
+Third-Party Software
+
+This product includes third-party software, distributed under the terms
+of their respective licenses. Each dependency retains its own copyright;
+this notice does not modify those licenses.
+
+The list below names the significant ones. It is NOT the complete set:
+go.mod and go.sum name every module this one builds on.
+
+  github.com/bsv-blockchain/go-sdk               Apache License 2.0
+  github.com/lightwebinc/bcommon                 Apache License 2.0
+
+go-sdk is under the Apache License 2.0 from v1.7.5; bvpc builds on
+v1.7.11. Versions before v1.7.5 were under the Open BSV License Version 5,
+whose grant was revocable and limited to the BSV Blockchains; those terms
+do not apply from v1.7.5.
+
+Section 4(d) of the Apache License asks for more than its text: where a
+module ships a NOTICE file, its attribution notices travel too. Of the
+modules named above, these ship one, and their attribution notices are:
+
+  github.com/lightwebinc/bcommon
+    bcommon
+    Copyright 2026 Lightweb Inc. (https://lightweb.net)
+
+  github.com/bsv-blockchain/go-sdk
+    go-sdk
+    Copyright 2023-2026 BSV Association
+
+    This product includes software from these projects, under their own
+    licenses:
+    - btcd (chainhash, compat, script/interpreter): Copyright (c)
+      2013-2017 The btcsuite developers (ISC)
+    - btcec (primitives/ec): Copyright 2010 The Go Authors, Copyright
+      2011 ThePiachu, Copyright 2013-2014 The btcsuite developers (ISC)
+    - dcrd (chainhash, script/interpreter): Copyright (c) 2015-2018 The
+      Decred developers (ISC)
+    - Bitcoin Core script test data (script/interpreter/data): Copyright
+      (c) 2012-2014 The Bitcoin Core developers (MIT)
+
+go-sdk names those projects and ships no copy of the ISC License they
+are under. The ISC License asks that its copyright notice and its
+permission notice appear in all copies. The copyright notices are the
+ones go-sdk states, above. The permission notice, as btcd and dcrd
+publish it, is:
+
+  Permission to use, copy, modify, and distribute this software for any
+  purpose with or without fee is hereby granted, provided that the above
+  copyright notice and this permission notice appear in all copies.
+
+  THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+  WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+  MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+  ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+  WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+  ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+  OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+go-sdk also ships a PATENTS file, in which BSV Association states that it
+holds no patent rights and undertakes not to assert any against a user of
+the software. It travels with go-sdk's source.
+
+This repository ships no binary yet. When it does, a LICENSE-THIRD-PARTY
+generated from what the binary links travels with it, beside this NOTICE.
+
+=========================================================================

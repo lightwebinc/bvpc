@@ -1,0 +1,18 @@
+# Binaries
+/bin/
+*.exe
+*.so
+*.dylib
+
+# Test and profile output
+*.test
+*.out
+*.prof
+coverage.*
+
+# Workspace files: every Go command here runs with GOWORK=off
+go.work
+go.work.sum
+
+# Python bytecode (tools/vectors)
+__pycache__/

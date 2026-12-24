@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    # main only: a branch that has a PR is already covered by the
+    # pull_request run.
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Build, vet and race tests on the host, plus gofmt, the tidy check and
+  # golangci-lint. Every module this repository builds on is public
+  # (go-sdk, bcommon), so no private module access is set up: when a
+  # private one is added, name its repository in `private-modules` and pass
+  # the two private-modules-app secrets, as the workflow's inputs describe.
+  go:
+    uses: lightwebinc/ci/.github/workflows/go-host.yml@5de03747eaeb8385fde504087a3e78c0e221d2df # v0.8.1
+    with:
+      # A private repository: self-hosted runners only.
+      runs-on: '["self-hosted", "lax"]'
+      # Pinned here so the toolchain moves with this repository.
+      go-version: "1.27.5"
+      gofmt: true
+      tidy-check: true
+      golangci-lint-version: "v2.15.0"
+
+  # The vectors in vrec/testdata are the ones the independent generator
+  # writes: a stale vector, or one nothing generates, fails here.
+  vectors:
+    runs-on: [self-hosted, lax]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: vectors match the generator
+        run: cd "$RUNNER_TEMP" && python3 -I "$GITHUB_WORKSPACE/tools/vectors/gen.py" --check "$GITHUB_WORKSPACE/vrec/testdata"
