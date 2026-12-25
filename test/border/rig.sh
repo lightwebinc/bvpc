@@ -178,6 +178,40 @@ ns bdr ip link set eth0 up
 ns up ip link set eth0 up
 ns bdr ip addr add "$BD/64" dev eth0 nodad
 ns up ip addr add "$UP/64" dev eth0 nodad
+# Two hosts for data: M, a member host in the assigned space behind the
+# border, and H, a host in the upstream's own space behind the upstream.
+MH=2001:db8:100:1::2
+HH=2001:db8:f00:1::2
+for n in mh hh; do
+	ip netns add $n
+	ns $n ip link set lo up
+done
+ip link add eth1 netns bdr type veth peer name eth0 netns mh
+ip link add eth1 netns up type veth peer name eth0 netns hh
+for n in bdr up mh hh; do ns $n sysctl -qw net.ipv6.conf.all.forwarding=1; done
+ns bdr ip link set eth1 up
+ns mh ip link set eth0 up
+ns up ip link set eth1 up
+ns hh ip link set eth0 up
+ns bdr ip addr add 2001:db8:100:1::1/64 dev eth1 nodad
+ns mh ip addr add "$MH/64" dev eth0 nodad
+ns mh ip -6 route add default via 2001:db8:100:1::1
+ns up ip addr add 2001:db8:f00:1::1/64 dev eth1 nodad
+ns hh ip addr add "$HH/64" dev eth0 nodad
+ns hh ip -6 route add default via 2001:db8:f00:1::1
+reach() { ns "$1" ping -6 -c 3 -i 0.2 -W 1 "$2"; }
+# use PHASE: one USE sample of every resource on the path, kept under use/.
+use() {
+	local d=$W/use/$1 n
+	mkdir -p "$d"
+	mpstat -P ALL 1 1 >"$d/mpstat.txt" 2>&1 || true
+	for n in bdr up mh hh; do
+		ns $n ip -s -s link >"$d/link-$n.txt" 2>&1 || true
+		ns $n nstat -az >"$d/nstat-$n.txt" 2>&1 || true
+		ns $n tc -s qdisc >"$d/qdisc-$n.txt" 2>&1 || true
+	done
+	vu "show bgp summary" >"$d/bgp-up.txt" 2>&1 || true
+}
 
 # --- The records, by the real command.
 hall='-group-hall bvpc_abcdefghij -group-origin abababababababababababababababababababababababababababababababababababab -group-id cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd'
@@ -281,6 +315,8 @@ vu "show rpki prefix-table json" >"$W/up/vrps.json" 2>&1 || true
 vb "show bgp ipv6 unicast json" >"$W/bdr/table-start.json" 2>&1 || true
 vu "show bgp ipv6 unicast json" >"$W/up/table-start.json" 2>&1 || true
 
+refute "before any export H cannot reach M" reach hh "$MH"
+
 say "--- (a) the export"
 t0=$(now)
 export_bgp
@@ -299,6 +335,28 @@ fi
 check "the upstream marked $P valid" test "$(state "$P")" = valid
 check "the border announces exactly [$P]" announces "[\"$P\"]"
 check "the border advertises exactly [$P]" test "$(advertised)" = "[\"$P\"]"
+
+say "--- (a2) data: a host behind the upstream and a member host behind the border"
+check "H reaches M" reach hh "$MH"
+check "M reaches H" reach mh "$HH"
+use before
+ns mh iperf3 -s -D -1 -B "$MH" --logfile "$W/use/iperf-server.log"
+sleep 0.5
+mpstat -P ALL 1 10 >"$W/use/mpstat-during.txt" 2>&1 &
+mp=$!
+pidstat -u -p ALL 1 10 >"$W/use/pidstat-during.txt" 2>&1 &
+ps_=$!
+if ns hh iperf3 -c "$MH" -t 10 -J >"$W/use/iperf.json" 2>"$W/use/iperf.err"; then
+	pass "H sent to M for 10 s over TCP: $(jq -r '"\(.end.sum_received.bits_per_second / 1e9 * 100 | floor / 100) Gb/s, \(.end.sum_sent.retransmits) retransmits"' "$W/use/iperf.json")"
+	DATA="$(jq -r '"\(.end.sum_received.bits_per_second / 1e9 * 100 | floor / 100) Gb/s, \(.end.sum_sent.retransmits) retransmits, sender CPU \(.end.cpu_utilization_percent.host_total | floor) %, receiver CPU \(.end.cpu_utilization_percent.remote_total | floor) %"' "$W/use/iperf.json")"
+else
+	fail "H could not send to M over TCP"
+fi
+use during
+wait $mp $ps_ 2>/dev/null || true
+sleep 1
+use after
+check "no packet lost on any interface on the path" test "$(cat "$W"/use/after/link-*.txt | awk '/RX:|TX:/ {getline; if ($3 + $4 > 0) n++} END {print n + 0}')" = 0
 
 say "--- (b) the derived prefix in the border's table"
 check "the border's table holds the derived prefix $DERIVED" in_border "$DERIVED"
@@ -349,6 +407,7 @@ check "the export permits nothing" test "$(permitted)" = 0
 check "the export says A's evidence is refused: revoked" grep -q "grant to $KEY_A .* evidence refused (revoked)" "$W/export.err"
 check "the export removes the network statement" grep -q "^  no network $P\$" "$W/bdr/export.conf"
 refute "the border's table no longer holds $P" in_border "$P"
+refute "revoked: H can no longer reach M" reach hh "$MH"
 
 say "--- (f) granted again with new evidence, then withdrawn"
 evidence a2 "$KEY_A" "$P"
@@ -396,6 +455,7 @@ vtysh -N bdr -d bgpd -f "$W/bdr/export.conf" >>"$W/bdr/apply.log" 2>&1
 say "--- measured"
 say "export (records from two hosts, both validators on three kind 2 grants) and apply: ${EXPORT_T} s; the upstream installed the route ${A_T:-not measured} s after"
 say "the binding revoked: the route left the upstream ${E_T:-not measured} s after the revocation was published (export, apply, soft clear out)"
+say "data, H to M through the border: ${DATA:-not measured}"
 say "the grant withdrawn: the route left the upstream ${F_T:-not measured} s after the export began"
 say "ROA for another AS: the upstream refused the held route with no help: $C_ALONE; ROA back: took it with no help: $D_ALONE"
 say "the prefix list alone, no soft clear out: the route left: $G_ALONE"
