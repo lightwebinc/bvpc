@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" role="img" aria-labelledby="t d" font-family="Inter, 'Segoe UI', system-ui, -apple-system, sans-serif">
+  <title id="t">bvpc: a virtual network's control plane as signed records</title>
+  <desc id="d">The owner of a network signs its network record, grants and peering records. Each gateway signs its own route record. Overlay hosts check and keep the records. A reader asks several hosts and checks every answer, and the result feeds gateways, site routers and a border.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#9aa3b5"/>
+    </marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#5b93f5"/>
+    </marker>
+    <style>
+      .box { fill: #14171e; stroke: #4a5366; stroke-width: 1.5; }
+      .node { fill: #0b1426; stroke: #5b93f5; stroke-width: 1.5; }
+      .key { fill: #2f6fde; }
+      .h { font-size: 15px; font-weight: 650; fill: #eef1f7; }
+      .s { font-size: 12.5px; fill: #b4bccb; }
+      .w { font-size: 15px; font-weight: 650; fill: #ffffff; }
+      .wb { font-size: 12px; font-weight: 500; fill: #ffffff; }
+      .lab { font-size: 12px; fill: #b4bccb; }
+      .line { stroke: #9aa3b5; stroke-width: 1.6; fill: none; }
+      .plane { stroke: #5b93f5; stroke-width: 2.4; fill: none; }
+    </style>
+  </defs>
+  <rect width="960" height="400" fill="#000000"/>
+
+  <!-- owner -->
+  <rect class="box" x="24" y="53" width="170" height="86" rx="12"/>
+  <text class="h" x="40" y="83">Owner</text>
+  <text class="s" x="40" y="103">signs the network,</text>
+  <text class="s" x="40" y="120">its grants and peerings</text>
+
+  <!-- gateway -->
+  <rect class="box" x="24" y="261" width="170" height="86" rx="12"/>
+  <text class="h" x="40" y="291">Gateway</text>
+  <text class="s" x="40" y="311">signs its own</text>
+  <text class="s" x="40" y="328">route record</text>
+
+  <!-- records to every host -->
+  <path class="plane" d="M194 96H296" marker-end="url(#b)"/>
+  <path class="plane" d="M194 304H296" marker-end="url(#b)"/>
+  <path class="plane" d="M246 96V304"/>
+  <text class="lab" x="258" y="194">signed records, each on</text>
+  <text class="lab" x="258" y="210">one stamp of its signer</text>
+
+  <!-- host A -->
+  <rect class="node" x="300" y="40" width="200" height="112" rx="14"/>
+  <text class="h" x="316" y="66">Overlay host</text>
+  <text class="s" x="316" y="90">checks every record,</text>
+  <text class="s" x="316" y="107">keeps one for each name,</text>
+  <text class="s" x="316" y="124">answers lookups</text>
+
+  <!-- host B -->
+  <rect class="node" x="300" y="248" width="200" height="112" rx="14"/>
+  <text class="h" x="316" y="274">Overlay host</text>
+  <text class="s" x="316" y="298">another operator,</text>
+  <text class="s" x="316" y="315">the same check</text>
+
+  <!-- lookups -->
+  <path class="line" d="M500 96H545V180H586" marker-end="url(#a)"/>
+  <path class="line" d="M500 304H545V220H586" marker-end="url(#a)"/>
+
+  <!-- reader -->
+  <rect class="key" x="590" y="150" width="150" height="100" rx="12"/>
+  <text class="w" x="606" y="180">Reader</text>
+  <text class="wb" x="606" y="202">asks several hosts,</text>
+  <text class="wb" x="606" y="219">checks every answer</text>
+  <text class="wb" x="606" y="236">for itself</text>
+
+  <!-- uses -->
+  <path class="line" d="M740 200H786" marker-end="url(#a)"/>
+  <path class="line" d="M765 200V78H786" marker-end="url(#a)"/>
+  <path class="line" d="M765 200V322H786" marker-end="url(#a)"/>
+
+  <rect class="box" x="790" y="40" width="150" height="76" rx="12"/>
+  <text class="h" x="804" y="68">Gateways</text>
+  <text class="s" x="804" y="88">forward by the</text>
+  <text class="s" x="804" y="104">checked routes</text>
+
+  <rect class="box" x="790" y="162" width="150" height="76" rx="12"/>
+  <text class="h" x="804" y="190">Site routers</text>
+  <text class="s" x="804" y="210">refuse a prefix from</text>
+  <text class="s" x="804" y="226">the wrong gateway</text>
+
+  <rect class="box" x="790" y="284" width="150" height="76" rx="12"/>
+  <text class="h" x="804" y="312">Border</text>
+  <text class="s" x="804" y="332">announces only</text>
+  <text class="s" x="804" y="348">what is granted</text>
+</svg>

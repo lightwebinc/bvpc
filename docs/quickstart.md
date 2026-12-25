@@ -2,7 +2,7 @@
 
 Build bvpc, watch a network of two gateways come up on two overlay hosts,
 and make a home and a binding by hand. Everything runs on one machine, with
-no coin and no network.
+no coin and no overlay network.
 
 | Needs | |
 | --- | --- |
@@ -43,19 +43,19 @@ optional check with another tool, which the test skips.
 
 ```mermaid
 flowchart LR
-  subgraph test["TestCommand, one process"]
+  subgraph test["TestCommand"]
     O["owner home"]
     A["gateway a home"]
     B["gateway b home"]
     C["test chain<br/>headers, sheets,<br/>ownership proof"]
   end
-  O -->|"network create, grant,<br/>peer, export"| H1["overlay host 1"]
+  O -->|"network create,<br/>grant, peer"| H1["overlay host 1"]
   O --> H2["overlay host 2"]
   A -->|"route publish"| H1
   A --> H2
   B -->|"route publish"| H1
   B --> H2
-  H1 -->|"show, verify"| V["the same command,<br/>as a reader"]
+  H1 -->|"show, verify, export"| V["the same command,<br/>as a reader"]
   H2 --> V
 ```
 
@@ -137,7 +137,7 @@ record.
 | A provable topic and its ownership proof | to name the network and prove its owner |
 | A funded home for the owner and for each gateway | to mint sheets of record stamps |
 
-Then, in order:
+Then, with each home made (`home init`) and funded, in order:
 
 ```console
 $ NET="-topic tm_pt_<sheet txid>_1 -topic-proof net.proof -headers https://headers.example \

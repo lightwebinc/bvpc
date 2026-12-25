@@ -10,6 +10,8 @@ network says who its members are and which prefixes each may use. Each
 gateway says where its prefixes live. Any overlay host may carry those
 records, and every reader checks each one for itself before it uses it.
 
+![bvpc: signed records from the owner and each gateway, carried by overlay hosts, checked by every reader](docs/figures/control-plane.svg)
+
 > [!WARNING]
 > **Experimental software.** bvpc is part of [bstack](https://github.com/lightwebinc/bstack),
 > the applications and patterns built on [BSV Layered Multicast](https://github.com/lightwebinc/bsv-multicast).
@@ -21,33 +23,15 @@ records, and every reader checks each one for itself before it uses it.
 | What you get | How bvpc does it |
 | --- | --- |
 | Routes only the owner allowed | A gateway's route record is used only inside the grant the owner signed for that gateway's key: its prefixes, its longest prefix length, its site |
-| Hosts that need no trust | A host stores and answers records. A reader checks every answer against block headers of its own and the owner the topic's proof names, so a host cannot forge or alter a record |
+| Hosts that cannot forge | A host stores and answers records. A reader checks every answer against block headers of its own and the owner the topic's proof names, so a host cannot forge or alter a record |
 | No single host | A reader asks several hosts, keeps the highest sequence of each name, and is told where the hosts differ |
 | Withdrawal that holds | A withdrawn name keeps its sequence at every holder, so an older record cannot come back |
 | Bounded cost at a host | Every record spends one stamp of its signer, and a host keeps nothing for a key the owner never granted |
-| Peering between networks | Two owners each sign what they accept from the other and what they open to it. A border gateway carries only what both records allow |
+| Peering between networks | Two owners each sign what they accept from the other and what they open to it. A border gateway holds each packet to the lists of the network it enters |
 | Ordinary routers, unchanged | Grants export as an RFC 8416 file for a validator cache, and as an FRR prefix list for a border that announces assigned space to an Internet upstream |
 | Registry-backed address space | A grant can carry an RPKI Signed Checklist that binds the gateway's key to an AS number and prefixes, checked with Routinator and rpki-client |
 
 ## How it works
-
-```mermaid
-flowchart LR
-  O["Owner<br/>bvpc"] -->|"network record,<br/>grants, peering records"| HA
-  G["Gateway operator<br/>bvpc"] -->|"route record"| HA
-  O --> HB
-  G --> HB
-  subgraph hosts["Overlay hosts, independent operators"]
-    HA["bvpc-engine<br/>host A"]
-    HB["bvpc-engine<br/>host B"]
-  end
-  HA -->|"ls_bvpc"| R["Reader<br/>vlook client"]
-  HB -->|"ls_bvpc"| R
-  R -->|"checked view"| GW["Gateways"]
-  R -->|"export static"| SF["Static file"]
-  R -->|"export assertions"| VC["Validator cache,<br/>then site routers"]
-  R -->|"export bgp"| BR["Border router,<br/>then an upstream"]
-```
 
 1. The owner signs a network record, then one grant for each member: a key,
    its prefixes and its site. Each gateway signs its own route record.
@@ -70,7 +54,7 @@ The parts, the paths and what each party is trusted for, with diagrams:
 | Overlay module | a topic manager for each control topic, an index of one record a name, and the lookup service `ls_bvpc` | `vmod/`, [docs/module.md](docs/module.md) |
 | Lookup client | the six questions, and a client that asks several hosts and keeps the highest sequence of each name | `vlook/`, [docs/module.md](docs/module.md) |
 | `bvpc-engine` | the Go overlay host with the module compiled in; a Go module of its own | `engine/` |
-| Evidence | grant evidence kinds 2 and 3: the binding and its RPKI Signed Checklist, checked through local validators with a verdict cache; origin validation | `evidence/`, [docs/evidence.md](docs/evidence.md) |
+| Evidence | grant evidence kinds 2 and 3: the binding and its RPKI Signed Checklist, checked through local validators with a verdict cache; origin validation, which every holder refuses today | `evidence/`, [docs/evidence.md](docs/evidence.md) |
 | `bvpc` | the command: create a network, grant, publish routes, peer, publish a transit record, show, verify, export | `cmd/bvpc/`, [docs/command.md](docs/command.md) |
 | Vectors | a second writer of every record and signature, in plain Python, that shares no code with the package | `tools/vectors/`, `vrec/testdata/` |
 
@@ -81,7 +65,7 @@ bgateway's static file.
 
 [docs/quickstart.md](docs/quickstart.md): build the two binaries, watch a
 network of two gateways come up on two overlay hosts by the command alone,
-then make a home and a binding by hand. A few minutes, and only Go.
+then make a home and a binding by hand. A few minutes, with Go, make and git.
 
 ## Build
 
@@ -128,8 +112,9 @@ $ make fuzz     # each fuzz target for 30 seconds
 $ make sizes    # record sizes, as docs/records.md quotes them
 ```
 
-The rigs run real routers and validators in network namespaces. They are
-not part of `make test`:
+The first two rigs run real routers and validators in network namespaces
+and are not part of `make test`. `make rsc` needs no namespace, and `make
+test` runs its Go half when the validators are installed:
 
 | Rig | Needs | Shows |
 | --- | --- | --- |

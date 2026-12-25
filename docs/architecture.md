@@ -37,6 +37,7 @@ flowchart TD
   ENG["engine<br/>bvpc-engine<br/>(its own Go module)"] --> VMOD
   VMOD["vmod<br/>topic managers, index,<br/>lookup service ls_bvpc"] --> VREC
   VMOD --> EVID
+  VMOD --> VLOOK
   VLOOK["vlook<br/>questions, client<br/>of several hosts"] --> VREC
   EVID["evidence<br/>RSC and origin validation<br/>through local validators"] --> VREC
   VREC["vrec<br/>records, envelope, carrier,<br/>Check, Authorized, CheckCarrier"] --> BC["bcommon<br/>cbor, record, postage, carrier"]
@@ -67,7 +68,7 @@ flowchart LR
   ST(["Transit station"]) -->|signs| TR["Transit record<br/>locators, relations, terms"]
   GR -.->|"authorizes<br/>(inside its prefixes, same site)"| RR
   PR -.->|"authorizes a border's<br/>route for a peer"| RR
-  NR -.->|"bounds routes to<br/>the declared space"| RR
+  NR -.->|"bounds routes by a grant<br/>to the declared space"| RR
   RR -.->|"via locator<br/>names a station"| TR
 ```
 
@@ -88,10 +89,12 @@ of values has one encoding, and a reader refuses any other.
 ```mermaid
 stateDiagram-v2
   [*] --> InForce: first record taken
+  [*] --> Withdrawn: first record, already expired
   InForce --> InForce: higher sequence
   InForce --> Expired: expiry passes
   InForce --> Withdrawn: higher sequence, already expired
   Expired --> InForce: higher sequence
+  Expired --> Withdrawn: higher sequence, already expired
   Withdrawn --> InForce: higher sequence, issued again
   Expired --> Floor: 24 hours later, at a host
   Withdrawn --> Floor: 24 hours later, at a host
@@ -113,14 +116,14 @@ sequenceDiagram
   participant S as Signer (bvpc, its home)
   participant A as Overlay host A
   participant B as Overlay host B
-  S->>A: what is held for this name?
-  S->>B: what is held for this name?
-  A-->>S: carriers
-  B-->>S: carriers
-  S->>S: check each answer, take the next sequence
-  S->>S: hold the new record to a holder's checks
-  Note over S: refused here, no stamp is used
-  S->>S: mark one stamp used, sign the envelope, build the carrier
+  S->>A: all the records of this network
+  A-->>S: pages of carriers
+  S->>B: all the records of this network
+  B-->>S: pages of carriers
+  S->>S: check each answer, take the next sequence, build the record
+  S->>S: sign the envelope, hold it to a holder's checks
+  Note over S: refused here, nothing is sent and no stamp is used
+  S->>S: mark one stamp used, build the carrier
   S->>A: submit carrier
   A->>A: CheckCarrier, store, journal, write the stamp as used
   A-->>S: taken
@@ -138,7 +141,7 @@ What fails, and what the command does:
 
 | Failure | Result |
 | --- | --- |
-| A holder would refuse the record: wrong signer, a route outside its grant, a clash of prefixes | the command refuses first. Nothing is signed and no stamp is used |
+| A holder would refuse the record: wrong signer, a route outside its grant, a clash of prefixes | the command refuses first. Nothing is sent and no stamp is used |
 | Some hosts take the record and others do not | the command fails, names each host, and keeps the carrier. `bvpc submit` sends the same carrier again |
 | A route reaches a host before its grant | the host answers "not yet" and stores nothing. The command sends again after 1, 2, 4 and 8 seconds |
 
@@ -146,7 +149,7 @@ What fails, and what the command does:
 
 ```mermaid
 flowchart TD
-  C["A carrier arrives"] --> R{"A route whose gateway<br/>has no grant held?"}
+  C["A carrier arrives"] --> R{"A route whose grant, or<br/>peering record, is not held?"}
   R -->|yes| NY["Not yet: nothing kept"]
   R -->|no| S{"Stamp passes on its sheet,<br/>under the holder's headers?"}
   S -->|no| X["Refused, with its reason"]
@@ -176,9 +179,9 @@ signed for it:
 | Route | Needs |
 | --- | --- |
 | A gateway's own prefixes | a live grant to that gateway's key, every prefix inside one of the grant's and no longer than its maximum length, and the same site |
-| Under a network that declares its space | also every prefix inside that space |
+| By a grant, under a network that declares its space | also every prefix inside that space |
 | The default route `::/0` | a grant the owner marked as an Internet border |
-| A peer network's prefixes | a grant with the role border, this network's peering record and the peer's, both naming the gateway, and every prefix inside this network's import list and the peer's export list |
+| A peer network's prefixes | a grant by the owner's word with the role border, this network's peering record and the peer's, both naming the gateway, and every prefix inside this network's import list and the peer's export list, and the same site |
 | Under a grant by evidence kind 2 | also a checker at the holder whose validators accept the evidence. With none configured the route is refused, never taken |
 
 So the names a host keeps are bounded by what the owner signed, and a
@@ -191,22 +194,18 @@ other's site.
 sequenceDiagram
   autonumber
   participant R as Reader (vlook.Client)
-  participant A as Overlay host A
-  participant B as Overlay host B
+  participant A as Each overlay host
   participant H as Header source
   R->>H: headers for the topic proof
   R->>R: prove the owner from the ownership proof
-  par each host named
+  loop each host named, in turn
     R->>A: changes, from the beginning
     A-->>R: pages of carriers, each with its sheet
-  and
-    R->>B: changes, from the beginning
-    B-->>R: pages of carriers, each with its sheet
   end
   R->>R: CheckCarrier on every carrier, as each page arrives
   R->>R: for each name, keep the highest sequence any host gave
   R->>R: judge routes against the grants and peering records of the finished view
-  Note over R: the view: records in force, waiting routes, withdrawals, conflicts, hosts behind
+  Note over R: the view: records in force, waiting routes, withdrawals, conflicts, a report for each host
 ```
 
 What a reader can rely on:
@@ -234,7 +233,7 @@ flowchart LR
   subgraph NB["Network B"]
     BG2["Border gateway"] --- MB["Members of B"]
   end
-  BG["Border gateway"] <-->|"carries only what<br/>both records allow"| BG2
+  BG["Border gateway"] <-->|"each direction held to<br/>the entered network's lists"| BG2
   PA["A's peering record about B<br/>import: B's prefixes A accepts<br/>export: A's prefixes B may reach"] -.-> BG
   PB["B's peering record about A<br/>import: A's prefixes B accepts<br/>export: B's prefixes A may reach"] -.-> BG2
 ```
@@ -290,8 +289,8 @@ flowchart LR
 
 | Export | Reads | Writes | For |
 | --- | --- | --- | --- |
-| `export static` | grants and routes in force | one file signed by the owner | gateways that read a file instead of asking hosts |
-| `export assertions` | grants in force that carry an AS number | an RFC 8416 file | a site's own router refusing a prefix from the wrong gateway ([stock-routers.md](stock-routers.md)) |
+| `export static` | grants in force and the routes a gateway may use, but no route by peering and none of a border-role gateway | one file signed by the owner | gateways that read a file instead of asking hosts |
+| `export assertions` | grants in force by evidence kind 1 that carry an AS number | an RFC 8416 file | a site's own router refusing a prefix from the wrong gateway ([stock-routers.md](stock-routers.md)) |
 | `export bgp` | grants by evidence kind 2, for the border's AS number, whose evidence checks now | an FRR prefix list and its `network` statements | a border announcing assigned space to an upstream ([border.md](border.md)) |
 
 bvpc speaks no BGP. The host's own routing daemon does, and the export is
@@ -306,7 +305,7 @@ exported.
 | A gateway | where its own prefixes are reached | any prefix or site outside its grant |
 | An overlay host | to store and answer | the truth of an answer: a reader checks each one. A host can withhold, which is why a reader asks more than one |
 | A header source | the chain's headers, as each holder chose it | |
-| A registry, through its validators | that an AS number and prefixes belong to the key in a binding | anything a validator did not accept |
+| A registry, through its validators | that the signer of a checklist holds the AS number and prefixes. That holder, not the registry, names the gateway key | anything a validator did not accept |
 | A stamp | to bound what one host stores for one signer | to bound what a reader is given across hosts; page and byte bounds do that |
 
 ## What a host keeps
