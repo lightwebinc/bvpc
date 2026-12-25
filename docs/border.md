@@ -52,7 +52,7 @@ exit
 | Part | Why |
 |---|---|
 | the prefix list, rebuilt whole | the gate: the session's outbound route map permits only what it lists. It always exists and ends by denying everything, so an empty export announces nothing |
-| `network` for each prefix | the announcement. A prefix an earlier file at `-out` announced and this one does not gets `no network` |
+| `network` for each prefix | the announcement. A prefix an earlier file at `-out` announced and this one does not gets `no network`, which only cleans the border's own table |
 | `router bgp AS` | applying the file to a daemon in another AS fails |
 | `-list NAME` | another prefix list name |
 
@@ -73,6 +73,12 @@ router bgp 65536
   neighbor 2001:db8:ffff:1::2 route-map BVPC-OUT out
   neighbor 2001:db8:ffff:1::2 route-map UPSTREAM-IN in
 ```
+
+The prefix list is the gate, not the `network` lines. A file lost or
+never applied can leave a stale `network` line in the border's table;
+the next export rebuilds the list without it, so it is still denied
+outbound. Only IPv6 prefixes are exported; a grant's IPv4 or
+IPv4-mapped prefix is left out with its reason.
 
 Local space is refused both ways before the gate is read, so a mistaken
 export cannot leak a derived prefix. Run the export on a timer: a revoked

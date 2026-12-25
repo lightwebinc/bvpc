@@ -72,6 +72,10 @@ func planBGP(verify func(*vrec.Grant) error, grants []*vrec.Grant, as uint32, me
 		}
 		for _, x := range g.Prefixes {
 			pf := x.Masked()
+			if !pf.Addr().Is6() || pf.Addr().Is4In6() {
+				p.Left = append(p.Left, fmt.Sprintf("%s: %s is not IPv6, never exported", id, pf))
+				continue
+			}
 			if n, ok := neverSpace(pf); ok {
 				p.Left = append(p.Left, fmt.Sprintf("%s: %s lies in %s, never exported", id, pf, n))
 				continue
