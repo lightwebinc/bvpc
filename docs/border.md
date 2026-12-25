@@ -170,7 +170,8 @@ in the run's directory: `mpstat`, `pidstat`, `ip -s -s link`, `nstat`,
 
 Nothing on the path was saturated but the sending core, and no packet was
 lost on an interface; the retransmissions are the sender's own, at full
-speed over veth. These are one host's figures for the routed path only,
+speed over veth. The figures vary from run to run (a second run: 35.8 Gb/s,
+707 retransmissions). These are one host's figures for the routed path only,
 no part of the gateway, and not a performance claim.
 
 The times are the rig's own, on one host with the validators reading a
