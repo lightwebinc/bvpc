@@ -53,7 +53,7 @@ runs in this order and stops at the first failure.
 | 7 | the owner is the identity the data topic's ownership proof names (`vrec.ProveOwner`, bcommon `postage` `ProveTopic`) | `not_owner` |
 | 8 | the sequence is not below the one held, and the record is the same if the sequence is | `lower_sequence`, `different_record` |
 | 9 | a route by a grant lies inside its gateway's live grant | `no_authority` |
-| 9 | and that grant, when by evidence kind 2 or 3, is accepted by the holder's evidence checker ([evidence.md](evidence.md)). The module configures none yet, so it refuses such a route, never takes it | `evidence_rsc` |
+| 9 | and that grant, when by evidence kind 2 or 3, is accepted by the holder's evidence checker, the validators `BVPC_EVIDENCE_*` names ([evidence.md](evidence.md#holders-an-overlay-host-and-a-gateway)). With none named, such a route is refused, never taken | `evidence_rsc` |
 | 10 | a route by peering has both peering records and a border grant, and lies inside this network's import list | `no_peering` |
 | 11 | a route by peering lies inside the peer's export list. A peer that exports nothing fails it | `not_exported` |
 | 12 | a route names the site its gateway's grant names, or neither names one | `wrong_site` |
@@ -261,6 +261,7 @@ transit records in force of a topic read with `Collect`.
 | `BVPC_MIN_STAMP_SAT` | the least face value of a record's stamp, 1 when not set |
 | `BVPC_LISTEN` | `host:port` of the terms route; none when not set |
 | `BVPC_PAYEE_KEY` | the terms route's key, 64 hex characters, for authenticated sessions |
+| `BVPC_EVIDENCE_*` | the RPKI validators that check a grant by evidence kind 2 ([evidence.md](evidence.md#holders-an-overlay-host-and-a-gateway)); none: every route under such a grant is refused, and the start logs a warning, as it does for one |
 
 `OVERLAY_TOPICS` names each network's carry name. A `tm_bvpc_` topic there
 that no configured network is carried under stops the start.

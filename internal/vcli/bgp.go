@@ -180,7 +180,7 @@ func exportBGP(ctx context.Context, c *cmd, args []string) error {
 		return usagef("name the validators (-routinator, -rpki-client): kind 2 evidence is checked before a prefix is exported")
 	}
 	if len(ck.Validators) == 1 {
-		say(c.stderr, "bvpc: warning: one validator configured; a production checker asks both Routinator and rpki-client, and every one must accept\n")
+		say(c.stderr, "bvpc: warning: %s\n", evidence.WarnOne)
 	}
 	n, err := c.open(ctx, true)
 	if err != nil {

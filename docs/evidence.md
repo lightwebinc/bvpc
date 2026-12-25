@@ -176,6 +176,50 @@ bvpc evidence check -evidence ev.bin -member <key> -as 64500 -prefix 2001:db8:10
 
 It prints `accept`, or `refuse REASON` and exits 1.
 
+### Holders: an overlay host and a gateway
+
+Every holder of records asks the same package, configured by
+`evidence.Settings`: the module from the environment
+(`evidence.SettingsFromEnv(getenv, "BVPC_")`), a gateway (bgateway
+`bgw-site`) from the `evidence` block of its configuration file. The vlook
+client takes a checker in `Client.Evidence`.
+
+| Variable (module) | JSON key (gateway) | Meaning |
+|---|---|---|
+| `BVPC_EVIDENCE_ROUTINATOR` | `routinator` | the routinator binary, an absolute path; empty: not asked |
+| `BVPC_EVIDENCE_ROUTINATOR_TALS` | `routinator_tals` | its TAL directory, required with it; the bundled RIR TALs are left out |
+| `BVPC_EVIDENCE_ROUTINATOR_CACHE` | `routinator_cache` | its repository cache |
+| `BVPC_EVIDENCE_ROUTINATOR_ARGS` | `routinator_args` | more global options (comma-separated in the environment) |
+| `BVPC_EVIDENCE_RPKI_CLIENT` | `rpki_client` | the rpki-client binary, an absolute path; empty: not asked |
+| `BVPC_EVIDENCE_RPKI_CLIENT_TALS` | `rpki_client_tals` | its TAL files, at least one with it (comma-separated in the environment) |
+| `BVPC_EVIDENCE_RPKI_CLIENT_CACHE` | `rpki_client_cache` | its cache, filled by a sync with the same TALs |
+| `BVPC_EVIDENCE_RPKI_CLIENT_ARGS` | `rpki_client_args` | more options |
+| `BVPC_EVIDENCE_WORK_DIR` | `work_dir` | where one check's files are written; empty: the system's |
+| `BVPC_EVIDENCE_TIMEOUT` | `timeout` | one validator's bound, 30 s when not set |
+
+A relative path, a validator without its TALs, or options for a
+validator not named stop the start. The holder fails closed:
+
+| Validators named | Grants by kind 2 | At start |
+|---|---|---|
+| none | every route under one refused (`evidence_rsc`, `no_validator`) | warning: `no validator configured` |
+| one | checked by that one | warning: one validator, a production checker asks both |
+| both | checked by both; every one must accept | none |
+
+Kind 3 is refused by every holder (`kind_not_accepted`): no holder reads
+a network's policy for it yet. Nothing at a holder keeps the caches
+current: a Routinator `update` and an rpki-client sync on a timer do, as
+above.
+
+**The lab path.** `test/rsc/holder.sh DIR [MEMBER AS PREFIX...]` makes a
+lab trust anchor in `DIR`, syncs both validators to it, and writes
+`holder.env` (the variables above) and `evidence.json` (the gateway's
+block); with a member key it also writes `evidence.bin`, kind 2 evidence
+for that key. Run it again with no member to sync again after a change
+(for example `mkrsc.py repo DIR/out --revoke member`). Package
+`evidence/evtest` makes unsigned kind 2 evidence for tests with a fake
+validator.
+
 The export of assertions for stock routers (`bvpc export assertions`)
 leaves out grants by kind 2 or 3: their AS number is the registry's, and
 the RPKI already says what it may originate.
@@ -187,6 +231,8 @@ the RPKI already says what it may originate.
 | `evidence` package tests | every refusal above against fake validators, the RSC reading, the cache rules, each real validator's output read as above (scripts stand in for the tools) |
 | `TestLive` (`make rsc`) | with a lab trust anchor made at run time (`test/rsc/mkrsc.py`) and both real validators: a good grant accepted; digest not listed, key differs, AS outside, AS overclaimed, prefix outside, expired, revoked, each validator down or slow, all refused. Skipped where Routinator, rpki-client, rsync or Python `cryptography` are missing |
 | `vrec` vectors | the binding byte for byte against `tools/vectors/gen.py`, and six bindings the decoder refuses |
+| vmod `TestEvidenceKind2`, vlook `TestCollectEvidenceKind2` | a route under a grant by kind 2 taken when the validators accept; refused with no checker, no validator, a validator that refuses or is down, or evidence for another key |
+| vmod `TestLiveEvidence` | the module configured by `holder.env` alone takes a route under kind 2 lab evidence, and refuses it once the EE certificate is revoked and the caches synced. Skipped without the tools |
 | fuzz | `FuzzDecodeBinding`, `FuzzParseKind2`, `FuzzParseRSC` |
 
 What `TestLive` saw, Routinator 0.16.2 and rpki-client 9.7:

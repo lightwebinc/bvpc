@@ -94,7 +94,15 @@ func Mount(host bmodule.Host, c *Config, overlayTopics []string, journal Journal
 		seen = log
 		out.close = append(out.close, log.Close)
 	}
-	ls, err := NewService(Options{Networks: c.Networks, Host: host, Journal: journal, Seen: seen, Headers: hdrs, MinStamp: c.MinStamp, Now: now})
+	var ev vrec.GrantVerifier = c.Evidence.Checker()
+	evName := c.Evidence.Names()
+	if c.Verifier != nil {
+		ev, evName = c.Verifier, "supplied"
+	} else if w := c.Evidence.Warning(); w != "" {
+		host.Log("bvpc evidence: warning: "+w, map[string]any{"validators": evName})
+	}
+	ls, err := NewService(Options{Networks: c.Networks, Host: host, Journal: journal, Seen: seen, Headers: hdrs, MinStamp: c.MinStamp, Now: now,
+		Evidence: ev})
 	if err != nil {
 		_ = out.Close()
 		return nil, err
@@ -133,7 +141,7 @@ func Mount(host bmodule.Host, c *Config, overlayTopics []string, journal Journal
 	ls.Prove(pctx)
 	cancel()
 	host.Log("bvpc module mounted", map[string]any{"topics": strings.Join(topicNames, ","), "lookup": vrec.LookupService, "headers": headersLine,
-		"terms": terms, "priced": "none", "min_stamp_sat": c.MinStamp, "build": Build})
+		"terms": terms, "priced": "none", "min_stamp_sat": c.MinStamp, "evidence": evName, "build": Build})
 	return out, nil
 }
 
