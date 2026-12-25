@@ -668,3 +668,23 @@ func TestNetworkSpaceFlag(t *testing.T) {
 		t.Fatalf("a space noted as none: %s", errOut)
 	}
 }
+
+// TestNetworkSpaceDrops: network create -space notes each live grant's
+// prefix the new space leaves out.
+func TestNetworkSpaceDrops(t *testing.T) {
+	s := newServed(t, "24h")
+	a := hex.EncodeToString(vtestKeySlice(0x22))
+	run(t, 0, s.cmd(s.both(), "grant", "-home", s.owner, "-member", a, "-prefix", "2001:db8:f::/48")...)
+	create := func(space string) string {
+		t.Helper()
+		_, errOut := run(t, 0, s.cmd(s.both(), "network", "create", "-home", s.owner, "-group-hall", "bvpc_abcdefghij",
+			"-group-origin", strings.Repeat("ab", 36), "-group-id", strings.Repeat("cd", 16), "-space", space)...)
+		return errOut
+	}
+	if errOut := create("2001:db8:f::/56"); !strings.Contains(errOut, "outside the new space") || !strings.Contains(errOut, "2001:db8:f::/48") {
+		t.Fatalf("a dropped prefix not noted: %s", errOut)
+	}
+	if errOut := create("2001:db8::/32"); strings.Contains(errOut, "outside the new space") {
+		t.Fatalf("a held prefix noted: %s", errOut)
+	}
+}
