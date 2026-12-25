@@ -185,6 +185,11 @@ func DecodeGrant(body []byte) (*Grant, error) {
 	if g.Prefixes, err = decodePrefixes(f, 3, true); err != nil {
 		return nil, err
 	}
+	for _, p := range g.Prefixes {
+		if IsDefault(p.Prefix) {
+			return nil, fmt.Errorf("%w: a grant of %v: a default route is no prefix to grant", ErrField, p.Prefix)
+		}
+	}
 	role, err := f.Uint(4, 1, 254)
 	if err != nil {
 		return nil, err

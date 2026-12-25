@@ -247,6 +247,15 @@ def route_default():
     })
 
 
+def grant_default():
+    """A grant of ::/0: a default route is no prefix to grant."""
+    return mp({
+        0: bs(b"gwg\x01"), 1: bs(NET_X), 2: bs(PUB_A),
+        3: aset([prefix("::/0", 64)]),
+        4: u(1), 5: u(1), 6: bs(b""), 8: u(EXPIRY), 9: u(1),
+    })
+
+
 def grant_border():
     """A grant with no AS number and no site, an IPv4 prefix beside an IPv6
     one, the role border, and a key the format does not define (24, the
@@ -461,6 +470,7 @@ VECTORS = [
     ("transit-plain", 6, STATION, transit_plain()),
     # Refused by form: the record does not decode.
     ("refuse-network-period", 4, OWNER, network(86401)),
+    ("refuse-grant-default", 2, OWNER, grant_default()),
     ("refuse-peering-export-empty", 5, OWNER, peering_empty_export()),
     ("refuse-route-via-self", 3, GW_A, route_via(PUB_A)),
     ("refuse-transit-via", 6, STATION, transit_via()),

@@ -903,6 +903,13 @@ func grantCmd(ctx context.Context, c *cmd, args []string) error {
 			}
 		}
 	}
+	if view != nil && a.Internet {
+		for _, g := range view.Grants() {
+			if g.Internet && g.Member != a.Member && vrec.Live(g, n.now) {
+				say(c.stderr, "bvpc: note: the grant to %x also marks an Internet border; members choose between the borders by route preference\n", g.Member)
+			}
+		}
+	}
 	if view != nil {
 		if err := importClash(a.Prefixes, view.Peerings()); err != nil {
 			return err

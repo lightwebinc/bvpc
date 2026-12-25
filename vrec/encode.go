@@ -122,6 +122,11 @@ func (g *Grant) Encode() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	for _, p := range g.Prefixes {
+		if IsDefault(p.Prefix) {
+			return nil, fmt.Errorf("%w: a grant of %v: a default route is no prefix to grant", ErrField, p.Prefix)
+		}
+	}
 	switch {
 	case g.Role == 0 || g.Role == 255, g.Evidence == 0 || g.Evidence == 255:
 		return nil, fmt.Errorf("%w: a reserved role or evidence kind", ErrField)

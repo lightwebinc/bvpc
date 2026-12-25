@@ -417,7 +417,9 @@ func TestAuthorized(t *testing.T) {
 		{"a default route, Internet border", func(r *Route) { r.Prefixes = []Prefix{rp("::/0")} },
 			func(s *State) { s.Grants[nameGrantA].Internet = true }, nil},
 		{"both default routes, Internet border", func(r *Route) { r.Prefixes = []Prefix{rp("::/0"), rp("0.0.0.0/0")} },
-			func(s *State) { s.Grants[nameGrantA].Internet = true }, nil},
+			func(s *State) { s.Grants[nameGrantA].Internet = true }, ErrAuthority},
+		{"the IPv4 default route, Internet border", func(r *Route) { r.Prefixes = []Prefix{rp("0.0.0.0/0")} },
+			func(s *State) { s.Grants[nameGrantA].Internet = true }, ErrAuthority},
 		{"a default route, border gateway role", func(r *Route) { r.Prefixes = []Prefix{rp("::/0")} },
 			func(s *State) { s.Grants[nameGrantA].Internet, s.Grants[nameGrantA].Role = true, RoleBorder }, nil},
 		{"a default route, no Internet mark", func(r *Route) { r.Prefixes = []Prefix{rp("::/0")} }, nil, ErrAuthority},
@@ -514,6 +516,13 @@ func TestAuthorized(t *testing.T) {
 		}, ErrExport},
 		{"one prefix of two not exported", func(r *Route) { r.Prefixes = append(r.Prefixes, rp("2001:db8:b:8000::/49")) },
 			func(s *State) { s.Peerings[nameTheirs].Export = []Prefix{gp("2001:db8:b::/49", 56)} }, ErrExport},
+		// A default route never comes by peering, whatever the lists hold.
+		{"a default route imported and exported", func(r *Route) { r.Prefixes = []Prefix{rp("::/0")} }, func(s *State) {
+			s.Peerings[nameOurs].Import, s.Peerings[nameTheirs].Export = []Prefix{gp("::/0", 64)}, []Prefix{gp("::/0", 64)}
+		}, ErrPeering},
+		{"a default route beside an imported prefix", func(r *Route) { r.Prefixes = append(r.Prefixes, rp("::/0")) }, func(s *State) {
+			s.Peerings[nameOurs].Import, s.Peerings[nameTheirs].Export = []Prefix{gp("::/0", 64)}, []Prefix{gp("::/0", 64)}
+		}, ErrPeering},
 		{"neither imported nor exported", func(r *Route) { r.Prefixes = []Prefix{rp("2001:db8:c::/48")} }, nil, ErrPeering},
 		{"a site, under a border's grant that names none", func(r *Route) { r.Site = []byte("a") }, nil, ErrSite},
 		{"a site its border's grant does not name", func(r *Route) { r.Site = []byte("a") }, func(s *State) { s.Grants[nameGrantB].Site = []byte("b") }, ErrSite},
@@ -554,7 +563,7 @@ func TestAuthorized(t *testing.T) {
 }
 
 // TestRefusedVectors holds the checks to the vectors the independent
-// generator wrote for what a reader refuses: two by their form, and four
+// generator wrote for what a reader refuses: three by their form, and four
 // that are well formed and signed and fail against the grants and the
 // peering records of the other vectors.
 func TestRefusedVectors(t *testing.T) {
@@ -565,6 +574,7 @@ func TestRefusedVectors(t *testing.T) {
 	}{
 		{"refuse-network-period", KindNetwork, record.ErrRange},
 		{"refuse-peering-export-empty", KindPeering, record.ErrList},
+		{"refuse-grant-default", KindGrant, ErrField},
 	}
 	for _, c := range form {
 		if _, err := Decode(c.kind, readHex(t, c.name+".body.hex")); !errors.Is(err, c.want) {

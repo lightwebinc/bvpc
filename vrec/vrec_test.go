@@ -1069,7 +1069,7 @@ func TestEncodeRefuses(t *testing.T) {
 
 func TestIPv4(t *testing.T) {
 	g := vecGrant()
-	g.Prefixes = []Prefix{gp("192.0.2.0/24", 32), gp("0.0.0.0/0", 0)}
+	g.Prefixes = []Prefix{gp("192.0.2.0/24", 32), gp("0.0.0.0/1", 1)}
 	b, err := g.Encode()
 	if err != nil {
 		t.Fatal(err)
@@ -1103,7 +1103,7 @@ func TestSizes(t *testing.T) {
 		t.Logf("%-14s body %4d bytes, signed envelope %4d bytes", v.name, len(body), len(env))
 	}
 	// The smallest of each, and the largest a writer can make without kept keys.
-	g := &Grant{Network: netX, Member: gwA, Prefixes: []Prefix{gp("::/0", 0)}, Role: 1, Evidence: 1, Expiry: 1, Sequence: 1}
+	g := &Grant{Network: netX, Member: gwA, Prefixes: []Prefix{gp("::/1", 1)}, Role: 1, Evidence: 1, Expiry: 1, Sequence: 1}
 	r := &Route{Network: netX, Gateway: gwA, Prefixes: []Prefix{rp("::/0")}, Locators: []Locator{lo("192.0.2.1:1", 0, 0)},
 		Authority: []Authority{{Kind: 1}}, Expiry: 1, Sequence: 1}
 	p := &Peering{Network: netX, Peer: netY, Import: []Prefix{gp("::/0", 0)}, Borders: [][33]byte{gwB}, Expiry: 1, Sequence: 1}
@@ -1200,6 +1200,14 @@ func TestGrantInternet(t *testing.T) {
 		raw[i] = 0x0b
 		if _, err := Decode(KindGrant, raw); err == nil {
 			t.Fatalf("key 11 as %v: %v", v, err)
+		}
+	}
+	// A default route is no prefix to grant: refused by the writer.
+	for _, d := range []string{"::/0", "0.0.0.0/0"} {
+		g := vecGrant()
+		g.Prefixes = append(g.Prefixes, gp(d, 64))
+		if _, err := g.Encode(); !errors.Is(err, ErrField) {
+			t.Fatalf("a grant of %s: %v", d, err)
 		}
 	}
 	if !IsDefault(netip.MustParsePrefix("::/0")) || !IsDefault(netip.MustParsePrefix("0.0.0.0/0")) || IsDefault(netip.MustParsePrefix("2000::/3")) || IsDefault(netip.MustParsePrefix("::/1")) || IsDefault(netip.Prefix{}) {
