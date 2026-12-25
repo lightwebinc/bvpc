@@ -1062,6 +1062,7 @@ func TestConfig(t *testing.T) {
 		"a bad stamp floor":  {"BVPC_MIN_STAMP_SAT": "-1"},
 		"a bad listen":       {"BVPC_LISTEN": "8080"},
 		"a bad payee key":    {"BVPC_PAYEE_KEY": "zz"},
+		"a bad validator":    {"BVPC_EVIDENCE_ROUTINATOR": "routinator"},
 		"an unowned topic":   {"OVERLAY_TOPICS": "tm_bvpc_" + strings.Repeat("0", 56)},
 	} {
 		if m, err := New(r.host, env(over)); err == nil {

@@ -238,6 +238,9 @@ type Client struct {
 	// MaxPages bounds the pages asked of one host for one question; zero
 	// is 64.
 	MaxPages int
+	// Evidence checks a grant by evidence kind 2 or 3 (package evidence).
+	// nil refuses every route under such a grant (evidence_rsc).
+	Evidence vrec.GrantVerifier
 
 	once sync.Once
 }
@@ -574,7 +577,7 @@ func (c *Client) Collect(ctx context.Context, r Request) (*View, error) {
 			v.Hosts[d.host].Refused[reason]++
 		}
 	}
-	v.authorize(r.Peerings)
+	v.authorize(r.Peerings, c.Evidence)
 	return v, nil
 }
 
@@ -717,8 +720,8 @@ func (v *View) peerings(others []*vrec.Peering) map[vrec.Name]*vrec.Peering {
 
 // authorize marks each route as waiting or not against the grants and the
 // peering records of the finished view.
-func (v *View) authorize(others []*vrec.Peering) {
-	s := &vrec.State{Network: v.Network, Owner: v.Owner, Now: v.At, Grants: map[vrec.Name]*vrec.Grant{}, Peerings: v.peerings(others)}
+func (v *View) authorize(others []*vrec.Peering, ev vrec.GrantVerifier) {
+	s := &vrec.State{Network: v.Network, Owner: v.Owner, Now: v.At, Grants: map[vrec.Name]*vrec.Grant{}, Peerings: v.peerings(others), Evidence: ev}
 	for n, k := range v.Names {
 		if g, ok := k.Record.(*vrec.Grant); ok && !k.Withdrawn {
 			s.Grants[n] = g

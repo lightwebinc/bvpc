@@ -12,8 +12,8 @@
 // Configuration is read from the environment when the host calls the
 // factory (docs/module.md): BVPC_NETWORKS, BVPC_STATE_DIR,
 // BVPC_HEADERS_URL (OVERLAY_CHAIN_TRACKER_URL when that is a native
-// source), BVPC_MIN_STAMP_SAT, and the terms route's BVPC_LISTEN and
-// BVPC_PAYEE_KEY. Every mistake is an error, and the host refuses to start.
+// source), BVPC_MIN_STAMP_SAT, the terms route's BVPC_LISTEN and BVPC_PAYEE_KEY,
+// and the evidence validators BVPC_EVIDENCE_*. Every mistake is an error, and the host refuses to start.
 package vmod
 
 import (
@@ -32,6 +32,7 @@ import (
 	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/bcommon/termsroute"
 
+	"github.com/lightwebinc/bvpc/evidence"
 	"github.com/lightwebinc/bvpc/vlook"
 	"github.com/lightwebinc/bvpc/vrec"
 )
@@ -78,6 +79,13 @@ type Config struct {
 	// Listen is the terms route's host:port; empty for none.
 	Listen   string
 	PayeeKey *ec.PrivateKey
+	// Evidence names the RPKI validators that check a grant by evidence
+	// kind 2 (BVPC_EVIDENCE_*). With none, every route under such a grant
+	// is refused (no_validator).
+	Evidence evidence.Settings
+	// Verifier, when set, is used in place of the checker Evidence names
+	// (a test's, or a host's own).
+	Verifier vrec.GrantVerifier
 }
 
 // Classes are the lookup's questions as the terms route lists them. None
@@ -169,6 +177,9 @@ func ParseConfig(getenv func(string) string) (*Config, error) {
 		if c.PayeeKey == nil {
 			return nil, errors.New("BVPC_PAYEE_KEY is not a private key")
 		}
+	}
+	if c.Evidence, err = evidence.SettingsFromEnv(getenv, "BVPC_"); err != nil {
+		return nil, err
 	}
 	return c, nil
 }

@@ -192,7 +192,7 @@ func evidenceCheck(ctx context.Context, c *cmd, args []string) error {
 	cl.Prefixes = ps
 	ck := vf.checker(uint8(*kind)) //nolint:gosec // 2 or 3
 	if *kind == 2 && len(ck.Validators) == 1 {
-		say(c.stderr, "bvpc: warning: one validator configured; a production checker asks both Routinator and rpki-client, and every one must accept\n")
+		say(c.stderr, "bvpc: warning: %s\n", evidence.WarnOne)
 	}
 	var ev []byte
 	if *ef != "" {

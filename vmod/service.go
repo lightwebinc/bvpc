@@ -54,6 +54,9 @@ type Options struct {
 	MinStamp uint64
 	// Now is the host's clock; time.Now when nil.
 	Now func() time.Time
+	// Evidence checks a grant by evidence kind 2 or 3. nil refuses every
+	// route under such a grant (evidence_rsc), never takes it.
+	Evidence vrec.GrantVerifier
 }
 
 // KeepExpired is how long a record's carrier stays in storage after the
@@ -272,6 +275,14 @@ func (s *Service) Prove(ctx context.Context) {
 	}
 }
 
+// state is what a check of a record of network reads: the index's state
+// and this host's evidence checker.
+func (s *Service) state(network [32]byte, owner [33]byte, now time.Time) *vrec.State {
+	st := s.Index.State(network, owner, now)
+	st.Evidence = s.o.Evidence
+	return st
+}
+
 // check is the whole check of one stamp proof for a network this host
 // carries, against the index as it stands: vrec.CheckCarrier with the
 // host's headers, the proven owner and the record of stamps used. A
@@ -284,7 +295,7 @@ func (s *Service) check(ctx context.Context, n *network, proof []byte) (*vrec.Ca
 	}
 	seen := &checkSeen{s: s.stamps}
 	v := &postage.Verifier{Headers: s.o.Headers, Policy: postage.Policy{MinValue: s.o.MinStamp, Seen: seen}, MaxBytes: vrec.MaxProof}
-	c, err := vrec.CheckCarrier(ctx, v, proof, s.Index.State(n.ID, owner, s.o.Now()))
+	c, err := vrec.CheckCarrier(ctx, v, proof, s.state(n.ID, owner, s.o.Now()))
 	if err != nil {
 		seen.release()
 		return nil, nil, err
@@ -598,7 +609,7 @@ func (s *Service) choose(q *vlook.Question, most int) (out []found, top uint64, 
 		top = mark
 	}
 	now := s.o.Now()
-	st := s.Index.State(id, [33]byte{}, now)
+	st := s.state(id, [33]byte{}, now)
 	peer := q.PeerID()
 	for class := from; class <= classWithdrawn && len(out) <= most; class++ {
 		if (q.Q == vlook.QNetwork || q.Q == vlook.QPeering || q.Q == vlook.QTransit) && class != classOwner {
