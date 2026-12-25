@@ -16,7 +16,7 @@
 | `binding.hex`, `binding-one.hex` | two evidence kind 2 bindings (no envelope) | `tools/vectors/gen.py` |
 | `refuse-binding-version`, `refuse-binding-as-zero`, `refuse-binding-key`, `refuse-binding-maxlen`, `refuse-binding-magic`, `refuse-binding-order` (`.hex`) | bindings the decoder refuses: version 2, AS number 0, an undefined key, a prefix with a maximum length, a grant's magic, prefixes out of order | `tools/vectors/gen.py` |
 | `table.body.hex`, `table.hex` | a static file's table of the two grants and the route record by a grant, and the same table in a signed envelope (kind 1) | `tools/vectors/gen.py` |
-| `static-v1.hex` | a signed static file with three grants and three route records | bgateway, `internal/grants/testdata/static-v1.hex` at commit `41bbbd3`, copied unchanged |
+| `static-v1.hex` | a signed static file with three grants and three route records | bgateway, `internal/grants/testdata/static-v1.hex` after the `[1, "ip gateway"]` rename (bgateway #87), copied unchanged; its grants carry sites |
 
 `tools/vectors/gen.py` shares no code with the package: it writes the CBOR,
 the curve arithmetic, the deterministic signature (RFC 6979) and the signing
