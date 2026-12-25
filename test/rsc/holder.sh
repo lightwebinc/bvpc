@@ -13,27 +13,32 @@
 # same anchor. Needs what run.sh needs (README.md).
 set -eu
 
-[ $# -ge 1 ] || { echo "usage: $0 DIR [MEMBER_HEX AS PREFIX...]" >&2; exit 2; }
+usage() { echo "usage: $0 DIR [MEMBER_HEX AS PREFIX...]" >&2; exit 2; }
+[ $# -ge 1 ] || usage
+# A member needs its AS number and at least one prefix.
+[ $# -eq 1 ] || [ $# -ge 4 ] || usage
+need() { # the path of a tool, or an error naming it
+  command -v "$1" 2>/dev/null || { echo "$0: $1 not found: see test/rsc/README.md (or set ROUTINATOR, RPKI_CLIENT)" >&2; exit 1; }
+}
 HERE=$(cd "$(dirname "$0")" && pwd)
-ROUTINATOR=$(command -v "${ROUTINATOR:-routinator}")
-RPKI_CLIENT=$(command -v "${RPKI_CLIENT:-rpki-client}")
-MK="python3 -I $HERE/mkrsc.py"
+ROUTINATOR=$(need "${ROUTINATOR:-routinator}")
+RPKI_CLIENT=$(need "${RPKI_CLIENT:-rpki-client}")
+need rsync > /dev/null
+need python3 > /dev/null
+MK() { python3 -I "$HERE/mkrsc.py" "$@"; }
 D=$(mkdir -p "$1" && cd "$1" && pwd)
 shift
 export RSC_REPO="$D/out/repo"
 TAL="$D/out/tals/bvpc-lab.tal"
 mkdir -p "$D/rt-cache" "$D/rc-cache" "$D/rc-out" "$D/work"
-[ -f "$TAL" ] || $MK repo "$D/out" > /dev/null
+[ -f "$TAL" ] || MK repo "$D/out" > /dev/null
 
 if [ $# -ge 3 ]; then
   MEMBER=$1 AS=$2
   shift 2
-  P=""
-  for p in "$@"; do P="$P --prefix $p"; done
-  # shellcheck disable=SC2086 # one flag a prefix
-  $MK binding "$D/out/binding.cbor" --key "$MEMBER" --as "$AS" $P > /dev/null
-  # shellcheck disable=SC2086
-  $MK rsc "$D/out" member "$D/out/binding.cbor" --as "$AS" $P > /dev/null
+  for p in "$@"; do set -- "$@" --prefix "$p"; shift; done
+  MK binding "$D/out/binding.cbor" --key "$MEMBER" --as "$AS" "$@" > /dev/null
+  MK rsc "$D/out" member "$D/out/binding.cbor" --as "$AS" "$@" > /dev/null
   python3 -I - "$D/out/binding.cbor" "$D/out/member.sig" "$D/evidence.bin" <<'EOF'
 import struct, sys
 b, r = open(sys.argv[1], "rb").read(), open(sys.argv[2], "rb").read()
@@ -55,9 +60,12 @@ BVPC_EVIDENCE_RPKI_CLIENT_TALS=$TAL
 BVPC_EVIDENCE_RPKI_CLIENT_CACHE=$D/rc-cache
 BVPC_EVIDENCE_WORK_DIR=$D/work
 EOF
-cat > "$D/evidence.json" <<EOF
-{"evidence": {"routinator": "$ROUTINATOR", "routinator_tals": "$D/out/tals", "routinator_cache": "$D/rt-cache",
-  "rpki_client": "$RPKI_CLIENT", "rpki_client_tals": ["$TAL"], "rpki_client_cache": "$D/rc-cache", "work_dir": "$D/work"}}
+# The JSON is written by Python, so any path is escaped.
+python3 -I - "$D/evidence.json" "$ROUTINATOR" "$D/out/tals" "$D/rt-cache" "$RPKI_CLIENT" "$TAL" "$D/rc-cache" "$D/work" <<'EOF'
+import json, sys
+o, rt, tals, rtc, rc, tal, rcc, work = sys.argv[1:]
+json.dump({"evidence": {"routinator": rt, "routinator_tals": tals, "routinator_cache": rtc, "rpki_client": rc,
+                        "rpki_client_tals": [tal], "rpki_client_cache": rcc, "work_dir": work}}, open(o, "w"), indent=1)
 EOF
 echo "$D/holder.env"
 echo "$D/evidence.json"

@@ -117,3 +117,28 @@ func TestEvidenceConfig(t *testing.T) {
 		t.Fatal("no validator gives no warning")
 	}
 }
+
+// TestEvidenceKind3Refused pins kind 3 at a holder: the checker the
+// settings make never accepts origin validation (kind_not_accepted), even
+// with validators that accept, and a route under such a grant is refused.
+func TestEvidenceKind3Refused(t *testing.T) {
+	s := evidence.Settings{Routinator: "/bin/routinator", RoutinatorTALs: "/t", RPKIClient: "/bin/rpki-client", RPKIClientTALs: []string{"/t/a.tal"}}
+	ck := s.Checker()
+	if ck.AcceptOrigin || ck.Origin != nil {
+		t.Fatal("the settings' checker takes kind 3")
+	}
+	g := &vrec.Grant{Member: keyOfRig(t), Prefixes: []vrec.Prefix{{Prefix: netip.MustParsePrefix("2001:db8:a::/48")}},
+		Evidence: vrec.EvidenceOrigin, AS: 64500, HasAS: true}
+	if r := evidence.Reason(ck.VerifyGrant(g, vtest.Now)); r != evidence.ReasonKind {
+		t.Fatalf("kind 3 refused by %q, want %s", r, evidence.ReasonKind)
+	}
+	r := newRig(t)
+	r.cfg.Verifier = &evidence.Checker{Validators: []evidence.Validator{&evidence.Fake{}}}
+	r.mount(r.tracker)
+	g3 := r.grant(1, vtest.Later)
+	g3.Evidence, g3.AS, g3.HasAS = vrec.EvidenceOrigin, 64500, true
+	r.must(r.owner.Carry(t, g3))
+	r.refused("kind 3", r.gw.Carry(t, r.route("2001:db8:a:1::/64", 1, vtest.Later)), vrec.ReasonEvidence, false)
+}
+
+func keyOfRig(t *testing.T) [33]byte { return vtest.NewParty(t, 0x21, 102).ID }

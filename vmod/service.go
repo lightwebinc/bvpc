@@ -275,11 +275,6 @@ func (s *Service) Prove(ctx context.Context) {
 	}
 }
 
-// check is the whole check of one stamp proof for a network this host
-// carries, against the index as it stands: vrec.CheckCarrier with the
-// host's headers, the proven owner and the record of stamps used. A
-// carrier that passes holds a reservation of its stamp; the caller
-// releases it when it does not take the record.
 // state is what a check of a record of network reads: the index's state
 // and this host's evidence checker.
 func (s *Service) state(network [32]byte, owner [33]byte, now time.Time) *vrec.State {
@@ -288,6 +283,11 @@ func (s *Service) state(network [32]byte, owner [33]byte, now time.Time) *vrec.S
 	return st
 }
 
+// check is the whole check of one stamp proof for a network this host
+// carries, against the index as it stands: vrec.CheckCarrier with the
+// host's headers, the proven owner and the record of stamps used. A
+// carrier that passes holds a reservation of its stamp; the caller
+// releases it when it does not take the record.
 func (s *Service) check(ctx context.Context, n *network, proof []byte) (*vrec.Carried, *checkSeen, error) {
 	owner, err := s.ownerOf(ctx, n)
 	if err != nil {
