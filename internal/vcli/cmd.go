@@ -887,7 +887,7 @@ func grantCmd(ctx context.Context, c *cmd, args []string) error {
 	site := c.fs.String("site", "", "the site the member's gateway belongs to, 1 to 32 bytes: the one site its routes may name (none = its routes name no site)")
 	evKind := c.fs.Uint64("evidence-kind", 1, "1, the owner's word; 2, a binding and its RPKI Signed Checklist (-evidence); 3, origin validation of -as and the prefixes")
 	evFile := c.fs.String("evidence", "", "kind 2 evidence: the framed binding and RSC (bvpc evidence frame), a file of bytes or hex")
-	internet := c.fs.Bool("internet", false, "mark the member's gateway as the network's Internet border: the one gateway whose route record may hold a default route (::/0)")
+	internet := c.fs.Bool("internet", false, "mark the member's gateway as an Internet border of the network: a gateway whose route record may hold a default route (::/0); a network may mark more than one, for failover")
 	if err := c.parse(args); err != nil {
 		return err
 	}
