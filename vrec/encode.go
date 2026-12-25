@@ -300,6 +300,17 @@ func (g *Group) value() (cbor.Value, error) {
 	return withExtra(cbor.Map{kv(1, g.Hall), kv(2, bytes.Clone(g.Origin[:])), kv(3, bytes.Clone(g.ID[:]))}, g.Extra, 3)
 }
 
+// checkSpace refuses a default route in a declared space: the network
+// cannot declare the whole Internet its own.
+func checkSpace(ps []Prefix) error {
+	for _, p := range ps {
+		if IsDefault(p.Prefix) {
+			return fmt.Errorf("%w: a space of %v: a default route is no address space", ErrField, p.Prefix)
+		}
+	}
+	return nil
+}
+
 // Encode writes the network record.
 func (n *Network) Encode() ([]byte, error) {
 	if err := checkControlTopic(n.ControlTopic); err != nil {
@@ -321,9 +332,20 @@ func (n *Network) Encode() ([]byte, error) {
 	if n.ClearTopic {
 		clr = 1
 	}
-	m, err := withExtra(cbor.Map{kv(0, []byte(MagicNetwork)), kv(1, n.Network[:]), kv(2, n.ControlTopic), kv(3, gv),
+	m := cbor.Map{kv(0, []byte(MagicNetwork)), kv(1, n.Network[:]), kv(2, n.ControlTopic), kv(3, gv),
 		kv(4, uint64(n.SizeLimit)), kv(5, uint64(n.Period)), kv(6, clr), kv(7, uint64(n.Derivation)),
-		kv(8, n.Expiry), kv(9, n.Sequence)}, n.Extra, 9)
+		kv(8, n.Expiry), kv(9, n.Sequence)}
+	if len(n.Space) > 0 {
+		if err := checkSpace(n.Space); err != nil {
+			return nil, err
+		}
+		ps, err := prefixList(n.Space, false)
+		if err != nil {
+			return nil, err
+		}
+		m = append(m, kv(10, ps))
+	}
+	m, err = withExtra(m, n.Extra, 10)
 	if err != nil {
 		return nil, err
 	}

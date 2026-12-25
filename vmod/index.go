@@ -691,7 +691,8 @@ func (x *Index) Counts(now time.Time) (names, stored, inForce int) {
 
 // State is what a check of a record of network reads from the index at
 // now: the sequences held, and the grant and the peering record stored
-// under each name that was not withdrawn (the network's own, and the
+// under each name that was not withdrawn, the space the network record in
+// force declares (the network's own, and the
 // records of its peers that name it, when the host carries them). It reads
 // the network's own records and one name of each peer, no more.
 func (x *Index) State(network [32]byte, owner [33]byte, now time.Time) *vrec.State {
@@ -707,6 +708,8 @@ func (x *Index) State(network [32]byte, owner [33]byte, now time.Time) *vrec.Sta
 			continue
 		}
 		switch r := e.record.(type) {
+		case *vrec.Network:
+			s.Space = r.Space
 		case *vrec.Grant:
 			s.Grants[e.name] = r
 		case *vrec.Peering:

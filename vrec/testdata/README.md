@@ -6,7 +6,8 @@
 | `grant.hex`, `grant-border.hex`, `route.hex`, `route-peering.hex`, `network.hex`, `peering.hex` | the same records in signed envelopes (kinds 2, 2, 3, 3, 4, 5) | `tools/vectors/gen.py` |
 | `peering-far.body.hex`, `peering-far.hex` | the peer network's peering record of the pair, signed by the peer's owner | `tools/vectors/gen.py` |
 | `peering-closed.body.hex`, `peering-closed.hex` | the peer's record under the next sequence with no export list: it opens nothing | `tools/vectors/gen.py` |
-| `refuse-network-period`, `refuse-peering-export-empty` (`.body.hex`, `.hex`) | records a decoder refuses: a period of 86,401 seconds, an export list that is given and empty | `tools/vectors/gen.py` |
+| `network-space.body.hex`, `network-space.hex` | the network record under the next sequence, declaring the network's space (key 10) | `tools/vectors/gen.py` |
+| `refuse-network-period`, `refuse-peering-export-empty`, `refuse-network-space-default` (`.body.hex`, `.hex`) | records a decoder refuses: a period of 86,401 seconds, an export list that is given and empty, a space that holds `::/0` | `tools/vectors/gen.py` |
 | `refuse-route-site`, `refuse-route-site-none`, `refuse-route-export`, `refuse-route-closed` (`.body.hex`, `.hex`) | route records that are well formed and signed, and that the authority check refuses against the other vectors: a site the grant does not name, a site under a grant that names none, a prefix past the peer's export list, a peer that exports nothing | `tools/vectors/gen.py` |
 | `route-via.body.hex`, `route-via.hex` | the gateway's route record reached directly and through the transit station (a via locator) | `tools/vectors/gen.py` |
 | `transit.body.hex`, `transit.hex`, `transit-plain.body.hex`, `transit-plain.hex` | the transit station's record (kind 6) with an AS number and both relations, and under the next sequence with neither and a kept key | `tools/vectors/gen.py` |

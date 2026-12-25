@@ -39,6 +39,10 @@ type State struct {
 	// With none, such a grant gives no authority: Authorized refuses it
 	// by ErrEvidence, never accepts it.
 	Evidence GrantVerifier
+	// Space is the address space the network record declares (Network.Space).
+	// When it is set, a route by a grant carries only prefixes inside it:
+	// a grant outside it gives no authority. Empty checks nothing.
+	Space []Prefix
 }
 
 // GrantVerifier checks the evidence of a grant by kind 2 or 3 at now: nil
@@ -183,6 +187,9 @@ func Check(env []byte, s *State) (*Checked, error) {
 // names one. Otherwise ErrSite. A member whose prefixes overlap another's
 // cannot name itself into the other's site.
 //
+// By either, when s.Space is set: every prefix lies inside the network's
+// declared space. Otherwise ErrAuthority.
+//
 // By peering (kind 4): the one grant s.Grants holds for the route's
 // gateway has not expired, is the owner's and has the role border;
 // s.Peerings holds this network's record for the peer and the peer's
@@ -226,6 +233,9 @@ func Authorized(r *Route, s *State) error {
 			}
 			if g == nil || !g.reaches(p.Prefix) || (g.Evidence != EvidenceGrant && g.Evidence != EvidenceAttestation && g.Evidence != EvidenceOrigin) {
 				return fmt.Errorf("%w: no live grant gives %x the prefix %v", ErrAuthority, r.Gateway[:8], p.Prefix)
+			}
+			if len(s.Space) > 0 && !within(s.Space, p.Prefix) {
+				return fmt.Errorf("%w: %v lies outside the network's declared space", ErrAuthority, p.Prefix)
 			}
 		}
 		if err := s.evidence(g); err != nil {

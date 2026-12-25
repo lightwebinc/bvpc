@@ -340,10 +340,19 @@ type Network struct {
 	ClearTopic bool
 	// Derivation is the version of the derived prefix, 0 for none.
 	Derivation uint8
-	Expiry     uint64 // unix seconds
-	Sequence   uint64
-	Extra      cbor.Map
+	// Space is the network's address space, as the owner declares it: an
+	// address inside it is the network's, held by a grant or not. Empty
+	// declares none, and a network that declares none has no Internet
+	// border: nothing in it is ever outside.
+	Space    []Prefix
+	Expiry   uint64 // unix seconds
+	Sequence uint64
+	Extra    cbor.Map
 }
+
+// Holds reports whether an address lies inside the network's declared
+// space. An IPv4 address written as IPv6 is read as IPv4.
+func (n *Network) Holds(a netip.Addr) bool { return holds(n.Space, a) }
 
 // Peering is a peering record: what Network accepts from Peer, what it
 // opens to Peer, and through which gateways.
@@ -490,6 +499,17 @@ func (p *Peering) Accepts(x netip.Prefix) bool { return inside(p.Import, x) }
 // of its own network to the peer: inside one of the list's and no longer
 // than that one's maximum length. An empty list opens nothing.
 func (p *Peering) Exports(x netip.Prefix) bool { return inside(p.Export, x) }
+
+// within reports whether a prefix lies inside one of the prefixes ps, at
+// any length. Contains is false across address families.
+func within(ps []Prefix, p netip.Prefix) bool {
+	for _, sp := range ps {
+		if sp.Bits() <= p.Bits() && sp.Contains(p.Addr()) {
+			return true
+		}
+	}
+	return false
+}
 
 // holds reports whether an address lies inside one of the prefixes ps. An
 // IPv4 address written as IPv6 is read as IPv4.

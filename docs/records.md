@@ -165,6 +165,14 @@ records give it the peer's prefixes.
 | 7 | prefix derivation | 0 none, or a version, at most 255 |
 | 8 | expiry | Unix seconds, 1 or more |
 | 9 | sequence | 1 or more |
+| 10 | space | optional: the network's address space, a set of prefixes with no maximum length, never a default route. Absent declares none |
+
+The space is what the network calls its own, whether or not a grant holds
+it now. A gateway treats an address inside it as the network's: with no
+live grant or route it has no path, and it is never sent to the default
+route or taken from the Internet border. A network that declares no
+space has no Internet border. When a network record in force declares a
+space, `Authorized` takes a route by a grant only for prefixes inside it.
 
 The group is named by the three values borg names a group by. This
 package holds the hall to its length and its alphabet only; the rest of
@@ -364,6 +372,7 @@ has expired (`ErrAuthority`).
 | 4 | the grant held for this gateway has not expired and is by evidence kind 1 with role 2; the holder has this network's peering record for the peer and the peer's record for this network, neither expired, both naming this gateway as a border; and every prefix lies inside the import list of this network's record, no longer than its maximum length | `ErrPeering` |
 | 4 | no prefix is a default route, whatever the import and export lists hold: only an Internet-marked grant carries one | `ErrPeering` |
 | 4 | then: every prefix lies inside the export list of the peer's record, no longer than its maximum length. A peer's record with no export list fails this for every prefix | `ErrExport` |
+| 1 | when `State.Space` is set (the space of the network record in force): every prefix other than `::/0` lies inside it | `ErrAuthority` |
 | 1 and 4 | last: the route's site is the site of that grant, or neither names one | `ErrSite` |
 
 The holder's grants and peering records are in `State.Grants` and
@@ -413,7 +422,8 @@ prefixes, a route record by a grant and one by peering, the two peering
 records of a pair, a peering record with no export list, a route record
 with a via locator, two transit records (with and without an AS number),
 a grant marked as an Internet border (key 11) and a route record that
-holds the default route `::/0` beside its own prefix, and a kept key of
+holds the default route `::/0` beside its own prefix, a network record
+that declares its space (key 10), and a kept key of
 24, the first whose head takes two bytes (no defined key is above 12).
 
 It also writes records a reader refuses, as `refuse-*`:
@@ -422,6 +432,7 @@ It also writes records a reader refuses, as `refuse-*`:
 |---|---|---|
 | `refuse-network-period` | a period of 86,401 seconds | bcommon `record` `ErrRange`, by the decoder |
 | `refuse-grant-default` | a grant of `::/0`: a default route is no prefix to grant | `ErrField`, by the decoder |
+| `refuse-network-space-default` | a network record whose space holds `::/0` | `ErrField`, by the decoder |
 | `refuse-peering-export-empty` | an export list that is given and empty | bcommon `record` `ErrList`, by the decoder |
 | `refuse-route-site` | a route in site `b` under the grant in `grant`, which names site `a` | `ErrSite`, by `Authorized` |
 | `refuse-route-site-none` | a route that names a site under the grant in `grant-border`, which names none | `ErrSite`, by `Authorized` |

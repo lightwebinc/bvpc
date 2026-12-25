@@ -631,3 +631,40 @@ func TestGrantInternetNote(t *testing.T) {
 		t.Fatalf("a's own grant noted: %s", errOut)
 	}
 }
+
+// TestNetworkSpaceFlag: network create -space declares the network's
+// space, show prints it, a default route is refused, and grant -internet
+// notes a network with no space.
+func TestNetworkSpaceFlag(t *testing.T) {
+	s := newServed(t, "24h")
+	a := hex.EncodeToString(vtestKeySlice(0x22))
+	if _, errOut := run(t, 0, s.cmd(s.both(), "grant", "-home", s.owner, "-member", a, "-prefix", "2001:db8:f::/48", "-internet")...); !strings.Contains(errOut, "declares no address space") {
+		t.Fatalf("no space not noted: %s", errOut)
+	}
+	create := func(want int, space ...string) string {
+		t.Helper()
+		args := []string{"network", "create", "-home", s.owner, "-group-hall", "bvpc_abcdefghij",
+			"-group-origin", strings.Repeat("ab", 36), "-group-id", strings.Repeat("cd", 16)}
+		for _, p := range space {
+			args = append(args, "-space", p)
+		}
+		_, errOut := run(t, want, s.cmd(s.both(), args...)...)
+		return errOut
+	}
+	left := stampsLeft(t, s.owner)
+	for _, bad := range []string{"::/0", "2001:db8::/32,48", "2001:db8::1/32"} {
+		if errOut := create(2, bad); errOut == "" {
+			t.Fatalf("a space of %s taken", bad)
+		}
+	}
+	if stampsLeft(t, s.owner) != left {
+		t.Fatal("a refused space used a stamp")
+	}
+	create(0, "2001:db8::/32", "fd00::/8")
+	if out, _ := run(t, 0, s.cmd(s.both(), "show")...); !strings.Contains(out, "space ") || !strings.Contains(out, "2001:db8::/32") {
+		t.Fatalf("show: %s", out)
+	}
+	if _, errOut := run(t, 0, s.cmd(s.both(), "grant", "-home", s.owner, "-member", a, "-prefix", "2001:db8:f::/48", "-internet")...); strings.Contains(errOut, "declares no address space") {
+		t.Fatalf("a space noted as none: %s", errOut)
+	}
+}

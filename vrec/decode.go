@@ -420,7 +420,7 @@ func decodeGroup(v cbor.Value) (Group, error) {
 
 // DecodeNetwork reads a network record and checks its form.
 func DecodeNetwork(body []byte) (*Network, error) {
-	f, err := top(body, 9, MagicNetwork)
+	f, err := top(body, 10, MagicNetwork)
 	if err != nil {
 		return nil, err
 	}
@@ -462,6 +462,14 @@ func DecodeNetwork(body []byte) (*Network, error) {
 	}
 	if n.Sequence, err = f.Uint(9, 1, math.MaxUint64); err != nil {
 		return nil, err
+	}
+	if f.Has(10) {
+		if n.Space, err = decodePrefixes(f, 10, false); err != nil {
+			return nil, err
+		}
+		if err := checkSpace(n.Space); err != nil {
+			return nil, err
+		}
 	}
 	n.SizeLimit, n.Period, n.ClearTopic, n.Derivation, n.Extra = uint16(size), uint32(period), clr == 1, uint8(der), f.Extra //nolint:gosec // bounded above
 	return n, nil

@@ -292,9 +292,9 @@ func TestNameOf(t *testing.T) {
 		// The peer's two records are one name, and so are the gateway's
 		// route with and without a via locator and the two transit
 		// records, the grant with and without the Internet mark, and the
-		// route with and without the default route: the second replaces
-		// the first.
-		if prev, ok := names[n]; ok && v.signer != 0x12 && v.name != "route-via" && v.name != "transit-plain" && v.name != "grant-internet" && v.name != "route-default" {
+		// route with and without the default route, and the network record
+		// with and without its space: the second replaces the first.
+		if prev, ok := names[n]; ok && v.signer != 0x12 && v.name != "route-via" && v.name != "transit-plain" && v.name != "grant-internet" && v.name != "route-default" && v.name != "network-space" {
 			t.Fatalf("%s and %s share a name", prev, v.name)
 		}
 		names[n] = v.name
@@ -575,6 +575,7 @@ func TestRefusedVectors(t *testing.T) {
 		{"refuse-network-period", KindNetwork, record.ErrRange},
 		{"refuse-peering-export-empty", KindPeering, record.ErrList},
 		{"refuse-grant-default", KindGrant, ErrField},
+		{"refuse-network-space-default", KindNetwork, ErrField},
 	}
 	for _, c := range form {
 		if _, err := Decode(c.kind, readHex(t, c.name+".body.hex")); !errors.Is(err, c.want) {
@@ -830,4 +831,32 @@ func FuzzCheck(f *testing.F) {
 			}
 		}
 	})
+}
+
+// TestAuthorizedSpace: with the declared space set, a route by a grant
+// carries only prefixes inside it; the default route stays the border's.
+func TestAuthorizedSpace(t *testing.T) {
+	ns, err := DecodeNetwork(readHex(t, "network-space.body.hex"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := state()
+	s.Space = ns.Space
+	if err := Authorized(vecRoute(), s); err != nil {
+		t.Fatalf("inside the space: %v", err)
+	}
+	put(s, vecGrantInternet())
+	if err := Authorized(vecRouteDefault(), s); err != nil {
+		t.Fatalf("the default route under a space: %v", err)
+	}
+	for _, sp := range [][]Prefix{{rp("2001:db8:a:2::/64")}, {rp("2001:db8:a:1::/65")}, {rp("192.0.2.0/24")}} {
+		s.Space = sp
+		if err := Authorized(vecRoute(), s); !errors.Is(err, ErrAuthority) {
+			t.Fatalf("outside %v: %v", sp, err)
+		}
+	}
+	s.Space = []Prefix{rp("2001:db8:a:1::/64")}
+	if err := Authorized(vecRoute(), s); err != nil {
+		t.Fatalf("a space of exactly the prefix: %v", err)
+	}
 }

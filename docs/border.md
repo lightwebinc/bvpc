@@ -104,11 +104,21 @@ two networks that peer; the Internet has no topic and no peering record,
 and the BGP export is a file the border's routing daemon reads, which no
 member sees.
 
+"Outside the network" is read against the space the owner declares in
+the network record (`bvpc network create -space`, network record key 10),
+not against the grants in force. A grant that expires, is withdrawn or
+fails its evidence leaves its addresses inside the space: they have no
+path, and they never go to the default route or come from the border. A
+network that declares no space has no Internet border at all: members
+install no default route and the border signs for no outside source.
+When the network record declares a space, a holder takes a route by a
+grant only for prefixes inside it (`no_authority`).
+
 A gateway that follows these records sends to a marked border what is for
-addresses outside the network, takes sources outside the network from a
+addresses outside the declared space, takes sources outside it from a
 marked border alone, and, at the border, signs for such sources and takes
-packets for such destinations. Addresses the network holds (any grant,
-any route, any imported prefix) never go to the default route.
+packets for such destinations. Addresses inside the space, and any
+imported prefix, never go to the default route.
 
 ## The rig
 

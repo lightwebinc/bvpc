@@ -718,10 +718,13 @@ func (v *View) peerings(others []*vrec.Peering) map[vrec.Name]*vrec.Peering {
 	return out
 }
 
-// authorize marks each route as waiting or not against the grants and the
-// peering records of the finished view.
+// authorize marks each route as waiting or not against the grants, the
+// peering records and the declared space of the finished view.
 func (v *View) authorize(others []*vrec.Peering, ev vrec.GrantVerifier) {
 	s := &vrec.State{Network: v.Network, Owner: v.Owner, Now: v.At, Grants: map[vrec.Name]*vrec.Grant{}, Peerings: v.peerings(others), Evidence: ev}
+	if nr := v.NetworkRecord(); nr != nil {
+		s.Space = nr.Space
+	}
 	for n, k := range v.Names {
 		if g, ok := k.Record.(*vrec.Grant); ok && !k.Withdrawn {
 			s.Grants[n] = g
