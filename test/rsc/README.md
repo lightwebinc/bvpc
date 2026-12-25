@@ -24,7 +24,7 @@ directory.
 | File | What it is |
 |---|---|
 | `run.sh` | the trial |
-| `mkrsc.py` | makes the trust anchor, its CRL and manifest, the TAL, a binding in the package's format (`--key`, `--not-after`), and RSCs (`--ee-from`, `--ee-days` set the EE certificate's validity) |
+| `mkrsc.py` | makes the trust anchor, its CRL and manifest, the TAL, a binding in the package's format (`--key`, `--not-after`), RSCs (`--ee-from`, `--ee-days` set the EE certificate's validity), and ROAs (RFC 9582) in the trust anchor's publication point (`roa OUT NAME --as N --prefix P[-MAX]`, `--remove`; the manifest is made again). Revocations are kept in `state.json` |
 | `rsync-local` | rsync stand-in for both validators |
 | `apnic/apnic-rsc`, `apnic/rsync` | run the APNIC proof of concept's `verify-rsc` as an optional third check |
 

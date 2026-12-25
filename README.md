@@ -53,6 +53,8 @@ sets it.
 - [docs/stock-routers.md](docs/stock-routers.md): a validator cache and a
   stock BGP router fed from the assertion export, the policy, and what the
   rig measured.
+- [docs/border.md](docs/border.md): a border announcing assigned space to
+  an ordinary upstream from the BGP export, and what the rig measured.
 - [docs/rsc.md](docs/rsc.md): a lab trust anchor and an RPKI Signed
   Checklist over a binding, checked by two validators.
 - [docs/evidence.md](docs/evidence.md): grant evidence kinds 2 and 3, the

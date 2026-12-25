@@ -51,6 +51,13 @@ the gateway calls it and caches the verdict.
 | RSC EE certificate | issued by the trust anchor, explicit resources (no inherit), no SIA, a new key pair each |
 | RSC | CMS SignedData, eContentType `1.2.840.113549.1.9.16.1.48`, `asID` and `ipAddrBlocks` as the binding's, SHA-256, one checklist entry: the binding's digest, no file name |
 
+`mkrsc.py roa` also publishes a ROA (RFC 9582: eContentType
+`1.2.840.113549.1.9.16.1.24`, its own EE certificate with explicit
+address resources, no AS resources, SIA `signedObject`) in the trust
+anchor's publication point and lists it in the manifest; Routinator 0.16.2
+and rpki-client 9.7 both take it as a validated ROA payload. The border
+rig ([border.md](border.md)) serves it to an upstream router over RTR.
+
 `test/rsc/mkrsc.py` writes all of them with Python `cryptography` and a
 small DER writer; no patched OpenSSL is needed. The APNIC `rpki-rsc-demo`
 proof of concept checks the same objects as an optional third verifier
