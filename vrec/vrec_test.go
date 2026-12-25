@@ -89,6 +89,18 @@ func vecGrantBorder() *Grant {
 		Extra: cbor.Map{{Key: uint64(24), Val: []byte("later")}}}
 }
 
+func vecGrantInternet() *Grant {
+	g := vecGrant()
+	g.Internet, g.Sequence = true, 4
+	return g
+}
+
+func vecRouteDefault() *Route {
+	return &Route{Network: netX, Gateway: gwA, Prefixes: []Prefix{rp("2001:db8:a:1::/64"), rp("::/0")},
+		Locators: []Locator{lo("[2001:db8:ffff::a]:8750", 1, 1)}, Site: []byte("a"), Preference: DefaultPreference,
+		Authority: []Authority{{Kind: EvidenceGrant}}, Expiry: vecExpiry, Sequence: 6}
+}
+
 func vecRoute() *Route {
 	return &Route{Network: netX, Gateway: gwA, Prefixes: []Prefix{rp("2001:db8:a:1::/64")},
 		Locators: []Locator{lo("[2001:db8:ffff::a]:8750", 1, 3), lo("[2001:db8:ffff::1a]:8750", 1, 1)},
@@ -166,7 +178,9 @@ func vectors() []vector {
 	return []vector{
 		{"grant", vecGrant(), 0x11},
 		{"grant-border", vecGrantBorder(), 0x11},
+		{"grant-internet", vecGrantInternet(), 0x11},
 		{"route", vecRoute(), 0x21},
+		{"route-default", vecRouteDefault(), 0x21},
 		{"route-peering", vecRoutePeering(), 0x22},
 		{"network", vecNetwork(), 0x11},
 		{"peering", vecPeering(), 0x11},
@@ -271,6 +285,9 @@ func TestVectors(t *testing.T) {
 				t.Fatalf("checked: %+v", c)
 			}
 			if r, ok := c.Record.(*Route); ok {
+				if v.name == "route-default" {
+					put(s, vecGrantInternet()) // a default route needs the Internet mark
+				}
 				if err := Authorized(r, s); err != nil {
 					t.Fatal(err)
 				}
@@ -797,7 +814,7 @@ func TestPeeringRefusals(t *testing.T) {
 func TestUnknownKeys(t *testing.T) {
 	extra := func(k uint64) cbor.Map { return cbor.Map{{Key: k, Val: []byte("later")}} }
 	g := vecGrant()
-	g.Extra, g.Prefixes[0].Extra = extra(11), extra(5)
+	g.Extra, g.Prefixes[0].Extra = extra(12), extra(5)
 	r := vecRoute()
 	r.Extra, r.Prefixes[0].Extra, r.Locators[0].Extra, r.Authority[0].Extra, r.Terms.Extra = extra(63), extra(5), extra(8), extra(3), extra(3)
 	n := vecNetwork()
@@ -1146,5 +1163,46 @@ func TestSizes(t *testing.T) {
 			t.Fatalf("kind %d: the largest record does not fit an envelope", rec.Kind())
 		}
 		t.Logf("largest kind %d: body %d bytes", rec.Kind(), len(b))
+	}
+}
+
+// TestGrantInternet: the Internet border mark is grant key 11, value 1,
+// written only when set; any other value is refused.
+func TestGrantInternet(t *testing.T) {
+	g := vecGrant()
+	plain, err := g.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Internet = true
+	b, err := g.Encode()
+	if err != nil || len(b) != len(plain)+2 {
+		t.Fatalf("marked: %v, %d bytes against %d", err, len(b), len(plain))
+	}
+	back, err := Decode(KindGrant, b)
+	if err != nil || !back.(*Grant).Internet {
+		t.Fatalf("decoded: %v %+v", err, back)
+	}
+	if back, err := Decode(KindGrant, plain); err != nil || back.(*Grant).Internet {
+		t.Fatalf("unmarked: %v", err)
+	}
+	// Key 11 with another value: written as an unknown key 12, then
+	// renamed in the bytes (0x0c to 0x0b; the map stays in order).
+	for _, v := range []cbor.Value{uint64(0), uint64(2), []byte{1}} {
+		g := vecGrant()
+		g.Extra = cbor.Map{{Key: uint64(12), Val: v}}
+		raw, err := g.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := bytes.LastIndexByte(raw, 0x0c)
+		raw = bytes.Clone(raw)
+		raw[i] = 0x0b
+		if _, err := Decode(KindGrant, raw); err == nil {
+			t.Fatalf("key 11 as %v: %v", v, err)
+		}
+	}
+	if !IsDefault(netip.MustParsePrefix("::/0")) || !IsDefault(netip.MustParsePrefix("0.0.0.0/0")) || IsDefault(netip.MustParsePrefix("2000::/3")) || IsDefault(netip.MustParsePrefix("::/1")) || IsDefault(netip.Prefix{}) {
+		t.Fatal("IsDefault")
 	}
 }

@@ -142,6 +142,7 @@ bvpc grant withdraw -home /srv/homes/owner $NET -member <key>
 | `-as` | the member's AS number, for stock routers. Only a private one is taken (64512 to 65534, 4200000000 to 4294967294). The site chooses it, and gateways of one site need different ones |
 | `-site` | the site the member's gateway belongs to, 1 to 32 bytes. It is the one site the member's routes may name. Without it the grant names no site, and the member's routes name none |
 | `-evidence-kind` | 1 (the default), the owner's word; 2, a binding and its RPKI Signed Checklist, given in `-evidence`; 3, origin validation of `-as` and the prefixes. With 2 or 3, `-as` is required and is the AS number the evidence binds, public or private ([evidence.md](evidence.md)) |
+| `-internet` | mark the member's gateway as the network's Internet border: the one gateway whose route record may hold a default route, `-prefix ::/0` in `bvpc route publish`. Members send to it what is for addresses outside the network ([border.md](border.md#the-internet-border-a-default-route)) |
 | `-evidence` | with kind 2 only: the evidence bytes `bvpc evidence frame` writes, a file of bytes or hex. The command reads them and holds them to the grant (key, AS number, prefixes, digest listed, resources, dates) before it signs; the validators' verdict is each holder's to ask |
 
 The grant carries the site, so the owner decides which gateways serve one
@@ -189,7 +190,7 @@ bvpc route withdraw -home /srv/homes/gateway-a $NET
 
 | Flag | Meaning |
 |---|---|
-| `-prefix` | a prefix the gateway reaches. Give it once for each |
+| `-prefix` | a prefix the gateway reaches. Give it once for each. `::/0` is a default route: only the gateway whose grant was issued with `-internet` may publish it |
 | `-locator` | `ADDRESS:PORT` or `ADDRESS:PORT,PRIORITY,WEIGHT`: an outer address the gateway is reached at. Without them the priority is 1 and the weight 1. `ADDRESS:PORT,PRIORITY,WEIGHT,VIA` is a via locator: a transit station's address and its key, 66 hex characters, through which the gateway is reached. A via key that is the gateway's own is refused before a stamp is used |
 | `-via-topic`, `-via-topic-proof` | with a via locator and `-host`: the station's transit topic and its ownership proof. The hosts are asked for the station's transit record, and the command warns, without refusing, when none is in force. Without them it warns that the record is not checked |
 | `-site` | the site the gateway serves, which is the site its grant names. Without it the command takes the site of the grant the hosts hold |

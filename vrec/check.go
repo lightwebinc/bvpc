@@ -211,6 +211,16 @@ func Authorized(r *Route, s *State) error {
 	}
 	if name.Authority == EvidenceGrant {
 		for _, p := range r.Prefixes {
+			if IsDefault(p.Prefix) {
+				// A default route: the way out of the network, only from
+				// the gateway whose grant the owner marked as its Internet
+				// border.
+				if g == nil || !g.Internet || (g.Role != RoleGateway && g.Role != RoleBorder) ||
+					(g.Evidence != EvidenceGrant && g.Evidence != EvidenceAttestation && g.Evidence != EvidenceOrigin) {
+					return fmt.Errorf("%w: no live grant makes %x the network's Internet border", ErrAuthority, r.Gateway[:8])
+				}
+				continue
+			}
 			if g == nil || !g.reaches(p.Prefix) || (g.Evidence != EvidenceGrant && g.Evidence != EvidenceAttestation && g.Evidence != EvidenceOrigin) {
 				return fmt.Errorf("%w: no live grant gives %x the prefix %v", ErrAuthority, r.Gateway[:8], p.Prefix)
 			}

@@ -72,6 +72,7 @@ so anyone computes it from the signer's identity key.
 | 8 | expiry | Unix seconds, 1 or more |
 | 9 | sequence | 1 or more |
 | 10 | site | optional, 1 to 32 bytes: the site the member's gateway belongs to |
+| 11 | Internet border | optional, 1 only: the member's gateway is the network's Internet border, the one gateway whose route record may hold a default route (`::/0`, `0.0.0.0/0`). Left out when not set |
 
 A grant gives prefix authority when its role is 1 or 2 and its evidence
 kind is 1, or 2 or 3 and the holder's checker accepts its evidence
@@ -136,7 +137,7 @@ route record that travels alone in an envelope shows exactly one:
 
 | Authority kind | Evidence bytes | Meaning |
 |---|---|---|
-| 1 | none | the gateway's own prefixes, by the owner's grant |
+| 1 | none | the gateway's own prefixes, by the owner's grant; beside them, a default route (`::/0`, `0.0.0.0/0`) when the grant marks the gateway as the network's Internet border (key 11) |
 | 4 | 32 bytes: the peer network's TopicID | a peer's prefixes, by the two peering records. Only a border gateway publishes it |
 | any other | | refused in a record that travels alone |
 
@@ -358,7 +359,7 @@ has expired (`ErrAuthority`).
 
 | Authority kind | Passes when | Refused as |
 |---|---|---|
-| 1 | the grant held for this gateway has not expired, is by evidence kind 1, 2 or 3 with role 1 or 2, and every prefix lies inside one of its prefixes, no longer than that prefix's maximum length | `ErrAuthority` |
+| 1 | the grant held for this gateway has not expired, is by evidence kind 1, 2 or 3 with role 1 or 2, and every prefix lies inside one of its prefixes, no longer than that prefix's maximum length. A default route (`::/0`, `0.0.0.0/0`) lies inside no grant: it passes only when that grant marks the gateway as the network's Internet border (key 11) | `ErrAuthority` |
 | 1 | then, for a grant by kind 2 or 3: `State.Evidence` is set and accepts the grant's evidence ([evidence.md](evidence.md)) | `ErrEvidence` |
 | 4 | the grant held for this gateway has not expired and is by evidence kind 1 with role 2; the holder has this network's peering record for the peer and the peer's record for this network, neither expired, both naming this gateway as a border; and every prefix lies inside the import list of this network's record, no longer than its maximum length | `ErrPeering` |
 | 4 | then: every prefix lies inside the export list of the peer's record, no longer than its maximum length. A peer's record with no export list fails this for every prefix | `ErrExport` |
@@ -410,8 +411,9 @@ and without an AS number, with and without a site, IPv6 and IPv4
 prefixes, a route record by a grant and one by peering, the two peering
 records of a pair, a peering record with no export list, a route record
 with a via locator, two transit records (with and without an AS number),
-and a kept key of 24, the first whose head takes two bytes (no defined key
-is above 12).
+a grant marked as the network's Internet border (key 11) and a route
+record that holds a default route beside its own prefix, and a kept key of
+24, the first whose head takes two bytes (no defined key is above 12).
 
 It also writes records a reader refuses, as `refuse-*`:
 

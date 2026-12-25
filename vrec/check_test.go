@@ -291,8 +291,10 @@ func TestNameOf(t *testing.T) {
 		}
 		// The peer's two records are one name, and so are the gateway's
 		// route with and without a via locator and the two transit
-		// records: the second replaces the first.
-		if prev, ok := names[n]; ok && v.signer != 0x12 && v.name != "route-via" && v.name != "transit-plain" {
+		// records, the grant with and without the Internet mark, and the
+		// route with and without the default route: the second replaces
+		// the first.
+		if prev, ok := names[n]; ok && v.signer != 0x12 && v.name != "route-via" && v.name != "transit-plain" && v.name != "grant-internet" && v.name != "route-default" {
 			t.Fatalf("%s and %s share a name", prev, v.name)
 		}
 		names[n] = v.name
@@ -410,6 +412,40 @@ func TestAuthorized(t *testing.T) {
 		{"two prefixes of one grant", func(r *Route) { r.Prefixes = append(r.Prefixes, rp("fd00:a:1::/48")) }, nil, nil},
 		{"grant to a border gateway", nil, func(s *State) { s.Grants[nameGrantA].Role = RoleBorder }, nil},
 		{"grant one second from expiry", nil, func(s *State) { s.Grants[nameGrantA].Expiry = at + 1 }, nil},
+		// A default route: only from the gateway whose grant the owner
+		// marked as the network's Internet border.
+		{"a default route, Internet border", func(r *Route) { r.Prefixes = []Prefix{rp("::/0")} },
+			func(s *State) { s.Grants[nameGrantA].Internet = true }, nil},
+		{"both default routes, Internet border", func(r *Route) { r.Prefixes = []Prefix{rp("::/0"), rp("0.0.0.0/0")} },
+			func(s *State) { s.Grants[nameGrantA].Internet = true }, nil},
+		{"a default route, border gateway role", func(r *Route) { r.Prefixes = []Prefix{rp("::/0")} },
+			func(s *State) { s.Grants[nameGrantA].Internet, s.Grants[nameGrantA].Role = true, RoleBorder }, nil},
+		{"a default route, no Internet mark", func(r *Route) { r.Prefixes = []Prefix{rp("::/0")} }, nil, ErrAuthority},
+		{"a default route, a border gateway with no Internet mark", func(r *Route) { r.Prefixes = []Prefix{rp("::/0")} },
+			func(s *State) { s.Grants[nameGrantA].Role = RoleBorder }, ErrAuthority},
+		{"a default route and a granted prefix", func(r *Route) { r.Prefixes = append(r.Prefixes, rp("::/0")) },
+			func(s *State) { s.Grants[nameGrantA].Internet = true }, nil},
+		{"a /1 is no default route", func(r *Route) { r.Prefixes = []Prefix{rp("8000::/1")} },
+			func(s *State) { s.Grants[nameGrantA].Internet = true }, ErrAuthority},
+		{"a default route and a prefix outside the grant", func(r *Route) { r.Prefixes = []Prefix{rp("::/0"), rp("2001:db8:c::/64")} },
+			func(s *State) { s.Grants[nameGrantA].Internet = true }, ErrAuthority},
+		{"a default route, Internet grant by peering evidence", func(r *Route) { r.Prefixes = []Prefix{rp("::/0")} },
+			func(s *State) { s.Grants[nameGrantA].Internet, s.Grants[nameGrantA].Evidence = true, EvidencePeering }, ErrAuthority},
+		{"a default route, Internet grant expired", func(r *Route) { r.Prefixes = []Prefix{rp("::/0")} },
+			func(s *State) { s.Grants[nameGrantA].Internet, s.Grants[nameGrantA].Expiry = true, at }, ErrAuthority},
+		{"a default route, Internet grant of a role not known", func(r *Route) { r.Prefixes = []Prefix{rp("::/0")} },
+			func(s *State) { s.Grants[nameGrantA].Internet, s.Grants[nameGrantA].Role = true, 3 }, ErrAuthority},
+		{"a default route, Internet grant by attestation, no verifier", func(r *Route) { r.Prefixes = []Prefix{rp("::/0")} },
+			func(s *State) {
+				s.Grants[nameGrantA].Internet, s.Grants[nameGrantA].Evidence = true, EvidenceAttestation
+			}, ErrEvidence},
+		{"a default route, Internet border, a site it does not name", func(r *Route) { r.Prefixes, r.Site = []Prefix{rp("::/0")}, []byte("b") },
+			func(s *State) { s.Grants[nameGrantA].Internet = true }, ErrSite},
+		{"another gateway's Internet mark", func(r *Route) { r.Prefixes = []Prefix{rp("::/0")} }, func(s *State) {
+			g := vecGrantBorder()
+			g.Internet = true
+			s.Grants[Name{Network: netX, Kind: KindGrant, Subject: gwB, Authority: 1}] = g
+		}, ErrAuthority},
 		// The grant carries the site: a route names that site and no other.
 		{"a site its grant does not name", func(r *Route) { r.Site = []byte("b") }, nil, ErrSite},
 		{"a site, under a grant that names none", nil, func(s *State) { s.Grants[nameGrantA].Site = nil }, ErrSite},
@@ -573,6 +609,26 @@ func TestRefusedVectors(t *testing.T) {
 		if Pending(rt, s) || refuseRecord(err, env).Reason != c.reason {
 			t.Errorf("%s: pending %v, reason %q", c.name, Pending(rt, s), refuseRecord(err, env).Reason)
 		}
+	}
+	// The default route record: refused under the grant with no Internet
+	// mark, taken under the one that has it.
+	env := readHex(t, "route-default.hex")
+	s := state()
+	s.Stamp = gwA
+	got, err := Check(env, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Authorized(got.Record.(*Route), s); !errors.Is(err, ErrAuthority) || refuseRecord(err, env).Reason != ReasonAuthority {
+		t.Fatalf("a default route under a grant with no Internet mark: %v", err)
+	}
+	gi, err := DecodeGrant(readHex(t, "grant-internet.body.hex"))
+	if err != nil || !gi.Internet {
+		t.Fatalf("grant-internet: %v", err)
+	}
+	put(s, gi)
+	if err := Authorized(got.Record.(*Route), s); err != nil {
+		t.Fatalf("a default route under the Internet border's grant: %v", err)
 	}
 	// The same route is good against the record that opens its prefix.
 	rt, _ := DecodeRoute(readHex(t, "refuse-route-closed.body.hex"))

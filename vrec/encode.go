@@ -143,7 +143,10 @@ func (g *Grant) Encode() ([]byte, error) {
 	if len(g.Site) > 0 {
 		m = append(m, kv(10, bytes.Clone(g.Site)))
 	}
-	if m, err = withExtra(m, g.Extra, 10); err != nil {
+	if g.Internet {
+		m = append(m, kv(11, uint64(1)))
+	}
+	if m, err = withExtra(m, g.Extra, 11); err != nil {
 		return nil, err
 	}
 	return encode(m)
