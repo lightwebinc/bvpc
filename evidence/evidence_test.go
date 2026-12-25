@@ -534,3 +534,61 @@ func FuzzParseRSC(f *testing.F) {
 		_ = r.holdsPrefix(netip.MustParsePrefix("2001:db8::/48"))
 	})
 }
+
+// TestCheckGrantAge: a caller that keeps verdicts of its own is told when
+// the verdict it gets was made, and a cached verdict maxAge old or more
+// is not used for it: the validators are asked again.
+func TestCheckGrantAge(t *testing.T) {
+	f := newFixture(t)
+	g := &vrec.Grant{Member: gwKey, Prefixes: f.claim.Prefixes, Evidence: vrec.EvidenceAttestation, EvidenceData: f.evidence(t), AS: 64500, HasAS: true}
+	v := &Fake{}
+	c := &Checker{Validators: []Validator{v}, TTL: 10 * time.Minute}
+	ctx := context.Background()
+	at, err := c.CheckGrant(ctx, g, t0, time.Minute)
+	if err != nil || !at.Equal(t0) || v.Calls() != 1 {
+		t.Fatalf("first: %v at %v, %d calls", err, at, v.Calls())
+	}
+	at, err = c.CheckGrant(ctx, g, t0.Add(59*time.Second), time.Minute)
+	if err != nil || !at.Equal(t0) || v.Calls() != 1 {
+		t.Fatalf("young cache: %v at %v, %d calls", err, at, v.Calls())
+	}
+	v.Err = &Refusal{Reason: ReasonRevoked, Err: errors.New("revoked")}
+	later := t0.Add(time.Minute)
+	at, err = c.CheckGrant(ctx, g, later, time.Minute)
+	if Reason(err) != ReasonRevoked || !at.Equal(later) || v.Calls() != 2 {
+		t.Fatalf("old cache: %v at %v, %d calls", err, at, v.Calls())
+	}
+	// Zero maxAge takes any cached verdict, as Check does.
+	if at, err = c.CheckGrant(ctx, g, later.Add(30*time.Second), 0); Reason(err) != ReasonRevoked || !at.Equal(later) || v.Calls() != 2 {
+		t.Fatalf("any age: %v at %v, %d calls", err, at, v.Calls())
+	}
+	if _, err := c.CheckGrant(ctx, nil, t0, 0); Reason(err) != ReasonForm {
+		t.Fatalf("nil grant: %v", err)
+	}
+}
+
+// TestCheckGrantJoined: a caller that joins a check under way is told
+// when that check began.
+func TestCheckGrantJoined(t *testing.T) {
+	f := newFixture(t)
+	g := &vrec.Grant{Member: gwKey, Prefixes: f.claim.Prefixes, Evidence: vrec.EvidenceAttestation, EvidenceData: f.evidence(t), AS: 64500, HasAS: true}
+	v := &Fake{Delay: 300 * time.Millisecond}
+	c := &Checker{Validators: []Validator{v}}
+	ctx := context.Background()
+	done := make(chan struct{})
+	go func() { _, _ = c.CheckGrant(ctx, g, t0, 0); close(done) }()
+	for {
+		c.mu.Lock()
+		n := len(c.inflight)
+		c.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	at, err := c.CheckGrant(ctx, g, t0.Add(time.Second), 0)
+	<-done
+	if err != nil || !at.Equal(t0) || v.Calls() != 1 {
+		t.Fatalf("joined: %v at %v, %d calls", err, at, v.Calls())
+	}
+}
