@@ -47,9 +47,21 @@ func TestTableVector(t *testing.T) {
 // and route records as single records, and writes the table again: the
 // bytes are the ones bgateway signed.
 func TestTableOfStaticFile(t *testing.T) {
-	f, err := record.Decode(readHex(t, "static-v1.hex"), MaxFile, 4, []byte(MagicEnvelope))
+	file := readHex(t, "static-v1.hex")
+	f, err := record.Decode(file, MaxFile, 4, []byte(MagicEnvelope))
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The file's signature verifies under the protocol [1, "ip gateway"]
+	// (Parse reads record kinds only, so the envelope is built here).
+	kind, _ := f.Uint(1, 1, 1)
+	signed, _ := f.Bytes(2)
+	signer, _ := f.BytesN(3, 33)
+	sig, _ := f.Bytes(4)
+	e := &Envelope{Kind: uint8(kind), Body: signed, Signature: sig} //nolint:gosec // 1
+	copy(e.Signer[:], signer)
+	if err := e.Verify(); err != nil {
+		t.Fatalf("the static file's signature: %v", err)
 	}
 	body, _ := f.Bytes(2)
 	tf, err := record.Decode(body, MaxFile, 6, []byte(MagicTable))

@@ -20,7 +20,7 @@
 // static file. A grant or a route record written here has the bytes it has
 // inside that file's table.
 //
-// The signature is the signer's key under [1, "bgateway"], key id "grants",
+// The signature is the signer's key under [1, "ip gateway"], key id "grants",
 // counterparty anyone, over SHA-256 of the envelope magic, the kind as two
 // bytes big-endian and the body. Anyone derives that key from the signer's
 // identity key.
@@ -91,9 +91,9 @@ const (
 )
 
 // ProtocolName and KeyID name the key that signs an envelope:
-// [1, "bgateway"], key id "grants".
+// [1, "ip gateway"], key id "grants".
 const (
-	ProtocolName = "bgateway"
+	ProtocolName = "ip gateway"
 	KeyID        = "grants"
 )
 

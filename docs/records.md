@@ -54,7 +54,7 @@ A body is at most 65,536 bytes, and an envelope at most 65,792.
 
 The signature is over SHA-256 of the envelope magic, the kind as two bytes
 big-endian, and the body. The key is the signer's child key for protocol
-`[1, "bgateway"]`, key id `grants`, counterparty anyone (BRC-42, BRC-43),
+`[1, "ip gateway"]`, key id `grants`, counterparty anyone (BRC-42, BRC-43),
 so anyone computes it from the signer's identity key.
 
 ## Member grant

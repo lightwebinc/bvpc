@@ -745,10 +745,10 @@ func TestSignChecks(t *testing.T) {
 }
 
 // TestDerivation pins the signing key's derivation to the static file's:
-// [1, "bgateway"], key id "grants", counterparty anyone.
+// [1, "ip gateway"], key id "grants", counterparty anyone.
 func TestDerivation(t *testing.T) {
 	d := Derivation()
-	if d.Protocol != (wallet.Protocol{SecurityLevel: wallet.SecurityLevelEveryApp, Protocol: "bgateway"}) || d.KeyID != "grants" ||
+	if d.Protocol != (wallet.Protocol{SecurityLevel: wallet.SecurityLevelEveryApp, Protocol: "ip gateway"}) || d.KeyID != "grants" ||
 		d.Counterparty != nil || d.Party().Type != wallet.CounterpartyTypeAnyone {
 		t.Fatalf("derivation: %+v", d)
 	}

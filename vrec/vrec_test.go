@@ -360,12 +360,10 @@ func TestStaticFile(t *testing.T) {
 		if err != nil || !bytes.Equal(got, raw) {
 			t.Fatalf("route %d as a single record:\n%x\n%x (%v)", i, got, raw, err)
 		}
-		// The file was written before a grant carried a site, so none of
-		// its grants names one: a route that names no site passes the
-		// single record's authority check against the file's grants, and
-		// one that names a site is refused for that and nothing else.
-		err = Authorized(r, s)
-		if len(r.Site) == 0 && err != nil || len(r.Site) != 0 && !errors.Is(err, ErrSite) {
+		// The file's grants carry sites, so every route passes the single
+		// record's authority check against the file's grants, the ones
+		// that name a site included.
+		if err := Authorized(r, s); err != nil {
 			t.Fatalf("route %d, site %q: %v", i, r.Site, err)
 		}
 		sites += min(len(r.Site), 1)
