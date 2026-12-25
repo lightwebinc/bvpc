@@ -96,11 +96,21 @@ lab trust anchor, its ROAs and RSCs are made at run time
 (`test/rsc/mkrsc.py`). It is not part of `make test`.
 
 ```text
-border (AS 65536)                         upstream (AS 64496)
-zebra, bgpd                ── eBGP ──     zebra, bgpd -M rpki
+member host M                                                       host H
+2001:db8:100:1::2                                                   2001:db8:f00:1::2
+     │                                                                   │
+border (AS 65536)                         upstream (AS 64496)           │
+zebra, bgpd                ── eBGP ──     zebra, bgpd -M rpki ───────────┘
 export from bvpc export bgp               Routinator serving RTR on loopback,
-derived prefix in its table               lab TAL only; policy: valid only
+derived prefix in its table               lab TAL only; policy: valid only;
+                                          announces 2001:db8:f00::/40
 ```
+
+M sits on a link of the border's host, in the assigned space; H on a
+link of the upstream's, in the upstream's own space. Packets between them
+follow only the routes BGP installed. M is reached by the border's
+kernel, not through a gateway: the BEEF leg from a border to its members
+is the gateway's own site test, not this rig's.
 
 | Grant | Evidence | Expected |
 |---|---|---|
@@ -117,7 +127,7 @@ lab trust anchor for `2001:db8:100::/40`, AS 65536.
 |---|---|
 | FRR with its RPKI module | `frr`, `frr-rpki-rtrlib`; the system service need not run, and the rig does not touch it |
 | Routinator 0.16 or later, rpki-client 8.0 or later | on `PATH`, or `ROUTINATOR`, `RPKI_CLIENT` |
-| python3 with `cryptography`, `rsync`, `jq`, `ip`, `unshare` | |
+| python3 with `cryptography`, `rsync`, `jq`, `ip`, `unshare`, `ping`, `iperf3`, `nstat`, `tc`, sysstat (`mpstat`, `pidstat`) | |
 | subordinate IDs (`/etc/subuid`) | rpki-client run as root drops privileges, which a user namespace allows only with more than one ID mapped; the test uses `unshare --map-auto` |
 
 As in the stock router rig, FRR runs as a copy of its binaries with its
@@ -125,25 +135,43 @@ own directories, and sees a group file of the rig's own.
 
 ## What it showed
 
-FRR 10.5.1, Routinator 0.16.2, rpki-client 9.7; one run, 40 checks, no
-failure, 73 s in all.
+FRR 10.5.1, Routinator 0.16.2, rpki-client 9.7; one run, 46 checks, no
+failure, 89 s in all.
 
 | Step | Result |
 |---|---|
 | (a) the export | permits `2001:db8:100::/40` and nothing else; names B and D as kind 1 and C as refused, revoked (Routinator: "certificate has been revoked"). Export with both validators and apply: 0.3 s. The upstream installed the route 0.3 s later, valid |
+| (a2) data | before the export H cannot reach M; after it H reaches M and M reaches H (ICMPv6 echo), and one TCP flow from H to M carried 36.8 Gb/s for 10 s with no packet dropped or in error on any interface of the path (see the USE table below) |
 | (b) the derived prefix | in the border's BGP table, never received by the upstream (5 s watched); with the prefix list made to permit it, still never received: `LOCAL` refuses it first |
 | (c) the ROA names AS 65537 | the upstream marks the route invalid and refuses it |
 | (d) no ROA | not found, refused. The ROA back: installed, valid |
-| (e) the border's EE certificate revoked | the next export permits nothing and removes the `network`; the route left the upstream 0.6 s after the revocation was published |
+| (e) the border's EE certificate revoked | the next export permits nothing and removes the `network`; the route left the upstream 0.5 s after the revocation was published, and H could no longer reach M |
 | (f) granted again with new evidence, then withdrawn | announced again, valid; withdrawn: the route left the upstream 0.5 s after the export began |
 | (g) the prefix list alone, no soft clear | the route left after 5.1 s, FRR's route map delay; with `clear ... soft out` at once |
 
 | Measured | |
 |---|---|
 | export and apply, then the upstream installs | 0.3 s, then 0.3 s |
-| revocation published to route gone at the upstream | 0.6 s |
+| revocation published to route gone at the upstream | 0.5 s |
+| one TCP flow, H to M, 10 s | 36.8 Gb/s, 1,067 retransmissions at the sender, no drop or error on the path |
 | grant withdrawn, export to route gone | 0.5 s |
 | the upstream acts on a changed ROA with no help | no: after a ROA change it re-applies its policy only on `clear bgp ... soft in` (or a refresh), as the stock router rig found for assertions |
+
+USE of the data step, sampled before, during and after the flow (`use/`
+in the run's directory: `mpstat`, `pidstat`, `ip -s -s link`, `nstat`,
+`tc -s qdisc` in each namespace):
+
+| Resource | Utilization | Saturation | Errors |
+|---|---|---|---|
+| CPU, the busiest core | 80% during (41% system, 37% softirq: forwarding a single flow lands on one core); host 89% idle during, 94% before, 95% after | the sender (`iperf3` in H) at 99% of its core: the bound of this run | none |
+| veth pairs (border to upstream, border to M, upstream to H) | one flow | no queue (`noqueue`), 0 drops | 0 RX or TX errors or drops on every interface, before, during and after |
+| IPv6 forwarding at the border and the upstream | | `Ip6InDiscards`, `Ip6OutDiscards` 0 | `Ip6InNoRoutes` 3 at the upstream: the probe refused before the export, unchanged during and after |
+| TCP | | 1,067 retransmissions at H; 0 at M, the border, the upstream | 0 backlog or listen drops |
+
+Nothing on the path was saturated but the sending core, and no packet was
+lost on an interface; the retransmissions are the sender's own, at full
+speed over veth. These are one host's figures for the routed path only,
+no part of the gateway, and not a performance claim.
 
 The times are the rig's own, on one host with the validators reading a
 local repository; a real border adds its timer's period and its
