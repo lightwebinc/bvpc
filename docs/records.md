@@ -407,7 +407,7 @@ more when the body is over 255 bytes.
 
 | Record | Smallest body | Largest body without kept keys |
 |---|---|---|
-| Member grant | 99 | 5,956 |
+| Member grant | 100 | 5,957 |
 | Route record | 121 | 37,986, every locator a via locator |
 | Network record | 206 | 265 |
 | Peering record | 129 | 4,085 |
