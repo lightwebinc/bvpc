@@ -24,7 +24,7 @@ stamp's sheet and the sheet's Merkle path.
 
 | Identifier | Value (provisional) |
 |---|---|
-| Protocol | `[1, "bgateway"]` |
+| Protocol | `[1, "ip gateway"]` |
 | Key id of the carrier's record output | `record` |
 | Key id of a record stamp | `stamp`, made out to no door |
 | Stamp tag | `gw` `0x05` |

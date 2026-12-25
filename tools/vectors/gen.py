@@ -153,7 +153,7 @@ def child(d, invoice):
     return (d + t) % N
 
 
-INVOICE = "1-bgateway-grants"
+INVOICE = "1-ip gateway-grants"
 
 
 def envelope(d, kind, body):
