@@ -123,6 +123,12 @@ func vecNetwork() *Network {
 	return n
 }
 
+func vecNetworkSpace() *Network {
+	n := vecNetwork()
+	n.Space, n.Sequence = []Prefix{rp("fd00:a::/32"), rp("2001:db8:a::/48")}, 2
+	return n
+}
+
 func vecPeering() *Peering {
 	return &Peering{Network: netX, Peer: netY, Import: []Prefix{gp("2001:db8:b::/48", 64)},
 		Export: []Prefix{gp("2001:db8:a::/48", 64)}, Borders: [][33]byte{gwB}, Expiry: vecExpiry, Sequence: 2}
@@ -183,6 +189,7 @@ func vectors() []vector {
 		{"route-default", vecRouteDefault(), 0x21},
 		{"route-peering", vecRoutePeering(), 0x22},
 		{"network", vecNetwork(), 0x11},
+		{"network-space", vecNetworkSpace(), 0x11},
 		{"peering", vecPeering(), 0x11},
 		{"peering-far", vecPeeringFar(), 0x12},
 		{"peering-closed", vecPeeringClosed(), 0x12},
@@ -818,7 +825,7 @@ func TestUnknownKeys(t *testing.T) {
 	r := vecRoute()
 	r.Extra, r.Prefixes[0].Extra, r.Locators[0].Extra, r.Authority[0].Extra, r.Terms.Extra = extra(63), extra(5), extra(8), extra(3), extra(3)
 	n := vecNetwork()
-	n.Extra, n.Group.Extra = extra(10), extra(4)
+	n.Extra, n.Group.Extra = extra(11), extra(4)
 	p := vecPeering()
 	p.Extra, p.Import[0].Extra, p.Export[0].Extra = extra(8), extra(63), extra(5)
 	tr := vecTransit()
@@ -1213,4 +1220,59 @@ func TestGrantInternet(t *testing.T) {
 	if !IsDefault(netip.MustParsePrefix("::/0")) || !IsDefault(netip.MustParsePrefix("0.0.0.0/0")) || IsDefault(netip.MustParsePrefix("2000::/3")) || IsDefault(netip.MustParsePrefix("::/1")) || IsDefault(netip.Prefix{}) {
 		t.Fatal("IsDefault")
 	}
+}
+
+// TestNetworkSpace: the network record's declared space (key 10), written
+// only when given, read back in order, never a default route; Holds reads
+// it.
+func TestNetworkSpace(t *testing.T) {
+	n := vecNetworkSpace()
+	b, err := n.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := DecodeNetwork(b)
+	if err != nil || len(back.Space) != 2 {
+		t.Fatalf("decoded: %v %+v", err, back)
+	}
+	if plain, _ := DecodeNetwork(must(vecNetwork().Encode())); len(plain.Space) != 0 || plain.Holds(netip.MustParseAddr("2001:db8:a::1")) {
+		t.Fatal("a network with no space holds an address")
+	}
+	a := netip.MustParseAddr
+	for _, c := range []struct {
+		addr string
+		in   bool
+	}{{"2001:db8:a:ffff::1", true}, {"fd00:a:1::1", true}, {"2001:db8:b::1", false}, {"192.0.2.1", false}, {"2001:db8::1", false}} {
+		if back.Holds(a(c.addr)) != c.in {
+			t.Errorf("%s: holds %v", c.addr, !c.in)
+		}
+	}
+	v4 := vecNetwork()
+	v4.Space = []Prefix{rp("192.0.2.0/24")}
+	b4, err := v4.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n4, err := DecodeNetwork(b4); err != nil || !n4.Holds(a("::ffff:192.0.2.9")) || n4.Holds(a("192.0.3.1")) {
+		t.Fatalf("IPv4 space: %v", err)
+	}
+	for _, d := range []string{"::/0", "0.0.0.0/0"} {
+		bad := vecNetwork()
+		bad.Space = []Prefix{rp("2001:db8:a::/48"), rp(d)}
+		if _, err := bad.Encode(); !errors.Is(err, ErrField) {
+			t.Fatalf("a space of %s: %v", d, err)
+		}
+	}
+	bad := vecNetwork()
+	bad.Space = []Prefix{gp("2001:db8:a::/48", 64)}
+	if _, err := bad.Encode(); err == nil {
+		t.Fatal("a space prefix with a maximum length")
+	}
+}
+
+func must(b []byte, err error) []byte {
+	if err != nil {
+		panic(err)
+	}
+	return b
 }

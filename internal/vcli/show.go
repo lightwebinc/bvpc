@@ -58,6 +58,11 @@ func describe(w io.Writer, k *vlook.Kept) {
 		}
 		say(w, "  network record: %s\n    control topic %s\n    group %s %x %x\n    inner size limit %d, period %ds, %s, prefix derivation %d\n",
 			head, r.ControlTopic, r.Group.Hall, r.Group.Origin, r.Group.ID, r.SizeLimit, r.Period, clearTopic, r.Derivation)
+		if len(r.Space) > 0 {
+			say(w, "    space %s\n", prefixText(r.Space, false))
+		} else {
+			say(w, "    no declared space: no Internet border\n")
+		}
 	case *vrec.Grant:
 		as := "no AS number"
 		if r.HasAS {

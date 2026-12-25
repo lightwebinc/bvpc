@@ -301,6 +301,17 @@ def network(period=3600):
     })
 
 
+def network_space(space=("2001:db8:a::/48", "fd00:a::/32")):
+    """The network record above, one sequence later, declaring the
+    network's address space (key 10): inside it nothing is outside."""
+    return mp({
+        0: bs(b"gwn\x01"), 1: bs(NET_X), 2: ts(CONTROL_X),
+        3: mp({1: ts(HALL), 2: bs(ORIGIN), 3: bs(GROUP)}),
+        4: u(1280), 5: u(3600), 6: u(0), 7: u(0), 8: u(EXPIRY), 9: u(2),
+        10: aset([prefix(x) for x in space]),
+    })
+
+
 def peering():
     """Network X about network Y: X accepts one prefix of Y (key 3) and
     opens one of its own to Y (key 7)."""
@@ -461,6 +472,7 @@ VECTORS = [
     ("route-default", 3, GW_A, route_default()),
     ("route-peering", 3, GW_B, route_peering()),
     ("network", 4, OWNER, network()),
+    ("network-space", 4, OWNER, network_space()),
     ("peering", 5, OWNER, peering()),
     ("peering-far", 5, OWNER_Y, peering_far()),
     ("peering-closed", 5, OWNER_Y, peering_closed()),
@@ -471,6 +483,7 @@ VECTORS = [
     # Refused by form: the record does not decode.
     ("refuse-network-period", 4, OWNER, network(86401)),
     ("refuse-grant-default", 2, OWNER, grant_default()),
+    ("refuse-network-space-default", 4, OWNER, network_space(("2001:db8:a::/48", "::/0"))),
     ("refuse-peering-export-empty", 5, OWNER, peering_empty_export()),
     ("refuse-route-via-self", 3, GW_A, route_via(PUB_A)),
     ("refuse-transit-via", 6, STATION, transit_via()),

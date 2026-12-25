@@ -142,3 +142,26 @@ func TestEvidenceKind3Refused(t *testing.T) {
 }
 
 func keyOfRig(t *testing.T) [33]byte { return vtest.NewParty(t, 0x21, 102).ID }
+
+// TestSpace: the network record's declared space reaches the host's
+// check: a route by a grant outside it is refused (no_authority), inside
+// it taken.
+func TestSpace(t *testing.T) {
+	route := "2001:db8:a:1::/64"
+	for _, c := range []struct {
+		space string
+		in    bool
+	}{{"2001:db8::/32", true}, {"2001:db8:b::/48", false}} {
+		r := newRig(t)
+		n := vtest.NetworkRecord(r.net, 1, vtest.Later)
+		n.Space = []vrec.Prefix{{Prefix: netip.MustParsePrefix(c.space)}}
+		r.must(r.owner.Carry(t, n))
+		r.must(r.owner.Carry(t, r.grant(1, vtest.Later)))
+		env := r.gw.Carry(t, r.route(route, 1, vtest.Later))
+		if !c.in {
+			r.refused("outside", env, vrec.ReasonAuthority, false)
+			continue
+		}
+		r.must(env)
+	}
+}

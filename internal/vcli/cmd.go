@@ -802,10 +802,24 @@ func networkCreate(ctx context.Context, c *cmd, args []string) error {
 	period := c.fs.Duration("period", time.Hour, "how often keys are offered and sending keys step, a second to 24 hours")
 	clearTopic := c.fs.Bool("clear-topic", false, "allow topic traffic that is not sealed")
 	derivation := c.fs.Uint("derivation", 0, "the version of the derived prefix, 0 for none")
+	var space multi
+	c.fs.Var(&space, "space", "a prefix of the network's address space; give it once for each (none: no Internet border)")
 	if err := c.parse(args); err != nil {
 		return err
 	}
 	rec := &vrec.Network{ClearTopic: *clearTopic, Group: vrec.Group{Hall: *hall}}
+	if len(space) > 0 {
+		ps, err := parsePrefixes(space, false)
+		if err != nil {
+			return usagef("-space: %v", err)
+		}
+		for _, p := range ps {
+			if vrec.IsDefault(p.Prefix) {
+				return usagef("-space %v: a default route is no address space", p.Prefix)
+			}
+		}
+		rec.Space = ps
+	}
 	ob, oerr := hex.DecodeString(*origin)
 	gb, gerr := hex.DecodeString(*gid)
 	switch {
@@ -908,6 +922,9 @@ func grantCmd(ctx context.Context, c *cmd, args []string) error {
 			if g.Internet && g.Member != a.Member && vrec.Live(g, n.now) {
 				say(c.stderr, "bvpc: note: the grant to %x also marks an Internet border; members choose between the borders by route preference\n", g.Member)
 			}
+		}
+		if nr := view.NetworkRecord(); nr == nil || len(nr.Space) == 0 {
+			say(c.stderr, "bvpc: note: the network record declares no address space (network create -space); there is no Internet border until it does\n")
 		}
 	}
 	if view != nil {

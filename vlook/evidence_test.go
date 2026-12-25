@@ -58,3 +58,22 @@ func waiting(v *vlook.View) bool {
 	}
 	return false
 }
+
+// TestCollectSpace: a route by a grant outside the space the network
+// record declares is kept waiting; inside it, it is one of the view's
+// routes.
+func TestCollectSpace(t *testing.T) {
+	for _, c := range []struct {
+		space string
+		in    bool
+	}{{"2001:db8::/32", true}, {"2001:db8:b::/48", false}} {
+		w := newWorld(t)
+		n := vtest.NetworkRecord(w.net, 1, vtest.Later)
+		n.Space = []vrec.Prefix{{Prefix: netip.MustParsePrefix(c.space)}}
+		url := serve(t, one(w.owner.Carry(t, n), w.owner.Carry(t, w.grant(1, vtest.Later)), w.gw.Carry(t, w.route(1))))
+		v := w.collect(t, url)
+		if (len(v.Routes()) == 1) != c.in || waiting(v) == c.in {
+			t.Fatalf("space %s: %d routes, waiting %v", c.space, len(v.Routes()), waiting(v))
+		}
+	}
+}
