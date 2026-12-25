@@ -127,6 +127,15 @@ Concurrent checks of the same evidence run the validators once; the
 others wait for that verdict (or for their own context). `Forget` drops
 every verdict.
 
+A caller that keeps verdicts of its own, such as a gateway, calls
+`CheckGrant(ctx, grant, now, maxAge)`. A kept verdict made `maxAge` or
+more before `now` is not used for it: the validators are asked again, and
+the new verdict is kept for every caller. `CheckGrant` also returns when
+the verdict was made. The caller keeps it until that time plus `maxAge`,
+so it never holds a verdict older than `maxAge`, whatever other callers
+of the same `Checker` asked before it. With `maxAge` zero any kept
+verdict is used, as with `Check`.
+
 `VerifyGrant` runs under `Checker.Context` (none: a background context),
 bounded overall by `Timeout` for each validator plus one;
 `VerifyGrantContext` takes the caller's context. A context that ends is
@@ -228,7 +237,7 @@ the RPKI already says what it may originate.
 
 | Test | What it shows |
 |---|---|
-| `evidence` package tests | every refusal above against fake validators, the RSC reading, the cache rules, each real validator's output read as above (scripts stand in for the tools) |
+| `evidence` package tests | every refusal above against fake validators, the RSC reading, the cache rules (with `CheckGrant`'s `maxAge` and verdict time), each real validator's output read as above (scripts stand in for the tools) |
 | `TestLive` (`make rsc`) | with a lab trust anchor made at run time (`test/rsc/mkrsc.py`) and both real validators: a good grant accepted; digest not listed, key differs, AS outside, AS overclaimed, prefix outside, expired, revoked, each validator down or slow, all refused. Skipped where Routinator, rpki-client, rsync or Python `cryptography` are missing |
 | `vrec` vectors | the binding byte for byte against `tools/vectors/gen.py`, and six bindings the decoder refuses |
 | vmod `TestEvidenceKind2`, vlook `TestCollectEvidenceKind2` | a route under a grant by kind 2 taken when the validators accept; refused with no checker, no validator, a validator that refuses or is down, or evidence for another key |

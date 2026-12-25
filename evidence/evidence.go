@@ -306,6 +306,7 @@ type verdict struct {
 type flight struct {
 	done chan struct{}
 	err  error
+	at   time.Time
 }
 
 func orDur(d, def time.Duration) time.Duration {
@@ -337,35 +338,53 @@ func (c *Checker) VerifyGrantContext(ctx context.Context, g *vrec.Grant, now tim
 	return c.Check(ctx, g.Evidence, g.EvidenceData, ClaimOf(g), now)
 }
 
-// Check checks evidence of a kind against a claim at now.
-func (c *Checker) Check(ctx context.Context, kind uint8, ev []byte, cl Claim, now time.Time) error {
-	switch kind {
-	case vrec.EvidenceAttestation:
-		return c.checkRSC(ctx, ev, cl, now)
-	case vrec.EvidenceOrigin:
-		if !c.AcceptOrigin {
-			return refuse(ReasonKind, "this network's policy does not list evidence kind 3")
-		}
-		return c.checkOrigin(ctx, cl, now)
+// CheckGrant is VerifyGrantContext for a caller that keeps verdicts of
+// its own: a cached verdict made maxAge or more before now is not used
+// (zero: any cached verdict is used), and at says when the verdict
+// returned was made. A caller that keeps a verdict until at plus maxAge
+// never holds one older than maxAge, whatever other callers of the same
+// Checker did.
+func (c *Checker) CheckGrant(ctx context.Context, g *vrec.Grant, now time.Time, maxAge time.Duration) (at time.Time, err error) {
+	if g == nil {
+		return now, refuse(ReasonForm, "no grant")
 	}
-	return refuse(ReasonKind, "evidence kind %d", kind)
+	return c.check(ctx, g.Evidence, g.EvidenceData, ClaimOf(g), now, maxAge)
 }
 
-func (c *Checker) checkRSC(ctx context.Context, ev []byte, cl Claim, now time.Time) error {
+// Check checks evidence of a kind against a claim at now.
+func (c *Checker) Check(ctx context.Context, kind uint8, ev []byte, cl Claim, now time.Time) error {
+	_, err := c.check(ctx, kind, ev, cl, now, 0)
+	return err
+}
+
+func (c *Checker) check(ctx context.Context, kind uint8, ev []byte, cl Claim, now time.Time, maxAge time.Duration) (time.Time, error) {
+	switch kind {
+	case vrec.EvidenceAttestation:
+		return c.checkRSC(ctx, ev, cl, now, maxAge)
+	case vrec.EvidenceOrigin:
+		if !c.AcceptOrigin {
+			return now, refuse(ReasonKind, "this network's policy does not list evidence kind 3")
+		}
+		return now, c.checkOrigin(ctx, cl, now)
+	}
+	return now, refuse(ReasonKind, "evidence kind %d", kind)
+}
+
+func (c *Checker) checkRSC(ctx context.Context, ev []byte, cl Claim, now time.Time, maxAge time.Duration) (time.Time, error) {
 	k, err := ParseKind2(ev)
 	if err != nil {
-		return err
+		return now, err
 	}
 	if err := k.Match(cl, now); err != nil {
-		return err
+		return now, err
 	}
 	if len(c.Validators) == 0 {
-		return refuse(ReasonNoValidator, "no RPKI validator is configured")
+		return now, refuse(ReasonNoValidator, "no RPKI validator is configured")
 	}
 	// The key is the whole evidence: binding and RSC.
 	key := sha256.Sum256(ev)
-	if v, ok := c.cached(key, now); ok {
-		return v
+	if v, at, ok := c.cached(key, now); ok && (maxAge <= 0 || now.Sub(at) < maxAge) {
+		return at, v
 	}
 	// One check of one evidence at a time: a second caller waits for the
 	// first one's verdict instead of running the validators again.
@@ -374,15 +393,15 @@ func (c *Checker) checkRSC(ctx context.Context, ev []byte, cl Claim, now time.Ti
 		c.mu.Unlock()
 		select {
 		case <-f.done:
-			return f.err
+			return f.at, f.err
 		case <-ctx.Done():
-			return refuse(ReasonValidatorDown, "waiting for a check of the same evidence: %w", ctx.Err())
+			return now, refuse(ReasonValidatorDown, "waiting for a check of the same evidence: %w", ctx.Err())
 		}
 	}
 	if c.inflight == nil {
 		c.inflight = map[[32]byte]*flight{}
 	}
-	f := &flight{done: make(chan struct{})}
+	f := &flight{done: make(chan struct{}), at: now}
 	c.inflight[key] = f
 	c.mu.Unlock()
 	defer func() {
@@ -394,7 +413,7 @@ func (c *Checker) checkRSC(ctx context.Context, ev []byte, cl Claim, now time.Ti
 	err = c.validate(ctx, k)
 	f.err = err
 	if Reason(err) == ReasonValidatorDown {
-		return err
+		return now, err
 	}
 	ttl := orDur(c.RefusedTTL, DefaultRefusedTTL)
 	if err == nil {
@@ -405,7 +424,7 @@ func (c *Checker) checkRSC(ctx context.Context, ev []byte, cl Claim, now time.Ti
 		until = exp
 	}
 	c.keep(key, verdict{err: err, until: until, at: now}, now)
-	return err
+	return now, err
 }
 
 // validate asks every validator in turn; the first refusal stands.
@@ -434,18 +453,18 @@ func (c *Checker) validate(ctx context.Context, k *Kind2) error {
 	return nil
 }
 
-func (c *Checker) cached(key [32]byte, now time.Time) (error, bool) { //nolint:revive // the error is the verdict
+func (c *Checker) cached(key [32]byte, now time.Time) (error, time.Time, bool) { //nolint:revive,staticcheck // the error is the verdict
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	v, ok := c.cache[key]
 	if !ok {
-		return nil, false
+		return nil, time.Time{}, false
 	}
 	if !now.Before(v.until) {
 		delete(c.cache, key)
-		return nil, false
+		return nil, time.Time{}, false
 	}
-	return v.err, true
+	return v.err, v.at, true
 }
 
 func (c *Checker) keep(key [32]byte, v verdict, now time.Time) {
