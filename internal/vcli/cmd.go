@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -791,6 +792,17 @@ func (c *cmd) signer(ctx context.Context, needHosts bool) (*net, *home, *vlook.V
 	return n, h, view, nil
 }
 
+// spaceHolds reports whether a prefix lies inside one of a space's
+// prefixes, at any length.
+func spaceHolds(space []vrec.Prefix, p netip.Prefix) bool {
+	for _, sp := range space {
+		if sp.Bits() <= p.Bits() && sp.Contains(p.Addr()) {
+			return true
+		}
+	}
+	return false
+}
+
 func networkCreate(ctx context.Context, c *cmd, args []string) error {
 	c.network()
 	c.signing(ownerLife)
@@ -843,6 +855,15 @@ func networkCreate(ctx context.Context, c *cmd, args []string) error {
 	rec.Network, rec.ControlTopic = n.id, *control
 	if rec.ControlTopic == "" {
 		rec.ControlTopic = n.control
+	}
+	if view != nil && len(rec.Space) > 0 {
+		for _, g := range view.Grants() { // in force only
+			for _, p := range g.Prefixes {
+				if !spaceHolds(rec.Space, p.Prefix) {
+					say(c.stderr, "bvpc: note: the grant to %x holds %v, outside the new space; its routes for it will be refused\n", g.Member, p.Prefix)
+				}
+			}
+		}
 	}
 	exp, err := expiry(n.now, c.life)
 	if err != nil {

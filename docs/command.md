@@ -126,7 +126,7 @@ bvpc network create -home /srv/homes/owner $NET \
 | `-period` | 1h. A second to 24 hours |
 | `-clear-topic` | off: topic traffic is sealed |
 | `-derivation` | 0, no derived prefix |
-| `-space` | none. A prefix of the network's address space, once for each (`-space 2001:db8::/32`). A network that declares none has no Internet border; `grant -internet` notes it |
+| `-space` | none. A prefix of the network's address space, once for each (`-space 2001:db8::/32`). A network that declares none has no Internet border; `grant -internet` notes it. A live grant's prefix outside a new space is noted: its routes will be refused |
 
 ### A member grant
 
