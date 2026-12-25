@@ -122,6 +122,11 @@ func (g *Grant) Encode() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	for _, p := range g.Prefixes {
+		if IsDefault(p.Prefix) {
+			return nil, fmt.Errorf("%w: a grant of %v: a default route is no prefix to grant", ErrField, p.Prefix)
+		}
+	}
 	switch {
 	case g.Role == 0 || g.Role == 255, g.Evidence == 0 || g.Evidence == 255:
 		return nil, fmt.Errorf("%w: a reserved role or evidence kind", ErrField)
@@ -143,7 +148,10 @@ func (g *Grant) Encode() ([]byte, error) {
 	if len(g.Site) > 0 {
 		m = append(m, kv(10, bytes.Clone(g.Site)))
 	}
-	if m, err = withExtra(m, g.Extra, 10); err != nil {
+	if g.Internet {
+		m = append(m, kv(11, uint64(1)))
+	}
+	if m, err = withExtra(m, g.Extra, 11); err != nil {
 		return nil, err
 	}
 	return encode(m)

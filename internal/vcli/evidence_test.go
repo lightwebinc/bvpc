@@ -24,6 +24,18 @@ func TestBuildGrantEvidence(t *testing.T) {
 	if g, err = buildGrant(net, a, 1, 2_000_000_000); err != nil || g.Evidence != vrec.EvidenceOrigin || g.AS != 64500 {
 		t.Fatalf("kind 3: %+v %v", g, err)
 	}
+	a.Internet = true
+	if g, err = buildGrant(net, a, 1, 2_000_000_000); err != nil || !g.Internet {
+		t.Fatalf("Internet border: %+v %v", g, err)
+	}
+	plain := base
+	plain.AS = 0
+	if g, err = buildGrant(net, plain, 1, 2_000_000_000); err != nil || g.Internet {
+		t.Fatalf("no Internet mark asked: %+v %v", g, err)
+	}
+	if ps := prefixes(t, false, "::/0"); len(ps) != 1 || !vrec.IsDefault(ps[0].Prefix) {
+		t.Fatalf("a default route prefix: %v", ps)
+	}
 	for name, bad := range map[string]grantArgs{
 		"kind 2 without bytes":  {Member: base.Member, Prefixes: base.Prefixes, AS: 64500, EvidenceKind: 2},
 		"kind 2 without AS":     {Member: base.Member, Prefixes: base.Prefixes, EvidenceKind: 2, Evidence: []byte{1}},

@@ -222,6 +222,40 @@ def grant():
     })
 
 
+def grant_internet():
+    """The grant above, marked as the network's Internet border (key 11),
+    one sequence later."""
+    return mp({
+        0: bs(b"gwg\x01"), 1: bs(NET_X), 2: bs(PUB_A),
+        3: aset([prefix("2001:db8:a::/48", 64), prefix("fd00:a::/32", 48)]),
+        4: u(1), 5: u(1), 6: bs(b""), 7: u(64512), 8: u(EXPIRY), 9: u(4),
+        10: bs(b"a"), 11: u(1),
+    })
+
+
+def route_default():
+    """The route record of the gateway the grant names with a default route
+    (::/0) beside its own prefix, one sequence later: used only when its
+    grant marks it as the Internet border."""
+    return mp({
+        0: bs(b"gwo\x01"), 1: bs(NET_X), 2: bs(PUB_A),
+        3: aset([prefix("2001:db8:a:1::/64"), prefix("::/0")]),
+        4: aset([locator("2001:db8:ffff::a", 8750, 1, 1)]),
+        6: bs(b"a"), 7: u(100), 8: aset([]),
+        9: aset([mp({1: u(1), 2: bs(b"")})]),
+        11: u(EXPIRY), 12: u(6),
+    })
+
+
+def grant_default():
+    """A grant of ::/0: a default route is no prefix to grant."""
+    return mp({
+        0: bs(b"gwg\x01"), 1: bs(NET_X), 2: bs(PUB_A),
+        3: aset([prefix("::/0", 64)]),
+        4: u(1), 5: u(1), 6: bs(b""), 8: u(EXPIRY), 9: u(1),
+    })
+
+
 def grant_border():
     """A grant with no AS number and no site, an IPv4 prefix beside an IPv6
     one, the role border, and a key the format does not define (24, the
@@ -422,7 +456,9 @@ def table():
 VECTORS = [
     ("grant", 2, OWNER, grant()),
     ("grant-border", 2, OWNER, grant_border()),
+    ("grant-internet", 2, OWNER, grant_internet()),
     ("route", 3, GW_A, route()),
+    ("route-default", 3, GW_A, route_default()),
     ("route-peering", 3, GW_B, route_peering()),
     ("network", 4, OWNER, network()),
     ("peering", 5, OWNER, peering()),
@@ -434,6 +470,7 @@ VECTORS = [
     ("transit-plain", 6, STATION, transit_plain()),
     # Refused by form: the record does not decode.
     ("refuse-network-period", 4, OWNER, network(86401)),
+    ("refuse-grant-default", 2, OWNER, grant_default()),
     ("refuse-peering-export-empty", 5, OWNER, peering_empty_export()),
     ("refuse-route-via-self", 3, GW_A, route_via(PUB_A)),
     ("refuse-transit-via", 6, STATION, transit_via()),

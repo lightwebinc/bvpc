@@ -248,7 +248,13 @@ type Grant struct {
 	HasAS bool
 	// Site names the site the member's gateway belongs to: the one site
 	// its route records may name. Empty is none, and then they name none.
-	Site     []byte
+	Site []byte
+	// Internet marks the member's gateway as an Internet border of the
+	// network: a gateway whose route record may hold the default route
+	// ::/0, the way out to addresses outside the network. A network may
+	// mark more than one, for failover. Only the owner sets it, in the
+	// grant it signs.
+	Internet bool
 	Expiry   uint64 // unix seconds
 	Sequence uint64
 	Extra    cbor.Map
@@ -462,6 +468,10 @@ func inside(ps []Prefix, p netip.Prefix) bool {
 func (g *Grant) Covers(p netip.Prefix) bool {
 	return g.Evidence == EvidenceGrant && g.reaches(p)
 }
+
+// IsDefault reports whether a prefix is a default route: ::/0 or
+// 0.0.0.0/0. Only ::/0 is ever authorized, by an Internet-marked grant.
+func IsDefault(p netip.Prefix) bool { return p.Bits() == 0 }
 
 // reaches is Covers without the evidence kind.
 func (g *Grant) reaches(p netip.Prefix) bool {

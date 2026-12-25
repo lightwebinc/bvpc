@@ -610,3 +610,24 @@ func TestTransit(t *testing.T) {
 		t.Fatalf("a withdrawn transit record is shown in force: %s", out)
 	}
 }
+
+// TestGrantInternetNote: a second Internet border is allowed, for
+// failover, and the command notes the first; a default route is published
+// only by a marked gateway.
+func TestGrantInternetNote(t *testing.T) {
+	s := newServed(t, "24h")
+	a, b := hex.EncodeToString(vtestKeySlice(0x22)), hex.EncodeToString(vtestKeySlice(0x23))
+	if _, errOut := run(t, 0, s.cmd(s.both(), "grant", "-home", s.owner, "-member", a, "-prefix", "2001:db8:f::/48", "-internet")...); strings.Contains(errOut, "also marks an Internet border") {
+		t.Fatalf("a first border noted: %s", errOut)
+	}
+	if _, errOut := run(t, 0, s.cmd(s.both(), "grant", "-home", s.owner, "-member", b, "-prefix", "2001:db8:f1::/48", "-internet")...); !strings.Contains(errOut, "also marks an Internet border") {
+		t.Fatalf("a second border not noted: %s", errOut)
+	}
+	if _, errOut := run(t, 0, s.cmd(s.both(), "grant", "-home", s.owner, "-member", b, "-prefix", "2001:db8:f1::/48")...); strings.Contains(errOut, "also marks an Internet border") {
+		t.Fatalf("an unmarked grant noted: %s", errOut)
+	}
+	// Issued again, a's own mark is not another border.
+	if _, errOut := run(t, 0, s.cmd(s.both(), "grant", "-home", s.owner, "-member", a, "-prefix", "2001:db8:f::/48", "-internet")...); strings.Contains(errOut, "also marks an Internet border") {
+		t.Fatalf("a's own grant noted: %s", errOut)
+	}
+}

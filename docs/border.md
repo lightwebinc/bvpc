@@ -85,6 +85,31 @@ export cannot leak a derived prefix. Run the export on a timer: a revoked
 EE certificate, an expired binding or a withdrawn grant leaves at the
 next run.
 
+## The Internet border: a default route
+
+The export above takes a network's assigned space out to the Internet.
+The way back in, and out for every other destination, is the default
+route. The owner marks a member's grant as an Internet border of the
+network (`bvpc grant -internet`, grant key 11). A marked gateway, and no
+other, may publish a route record holding `::/0` beside its own prefixes
+(`bvpc route publish -prefix ::/0`). A network may mark more than one
+border, for failover; route preference orders them. A holder refuses
+`::/0` from an unmarked gateway and by peering, whatever a peering
+record's lists hold (`no_authority`, `no_peering`). `0.0.0.0/0` is never
+taken, as IPv4 is never exported, and no grant holds a default route.
+
+The mark is not implied by anything else a grant or a peering record says.
+The role border (key 4) and the export list of a peering record speak of
+two networks that peer; the Internet has no topic and no peering record,
+and the BGP export is a file the border's routing daemon reads, which no
+member sees.
+
+A gateway that follows these records sends to a marked border what is for
+addresses outside the network, takes sources outside the network from a
+marked border alone, and, at the border, signs for such sources and takes
+packets for such destinations. Addresses the network holds (any grant,
+any route, any imported prefix) never go to the default route.
+
 ## The rig
 
 `make border` (or `test/border/run.sh [DIR]`) runs the Go test

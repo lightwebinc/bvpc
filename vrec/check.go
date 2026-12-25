@@ -211,6 +211,19 @@ func Authorized(r *Route, s *State) error {
 	}
 	if name.Authority == EvidenceGrant {
 		for _, p := range r.Prefixes {
+			if IsDefault(p.Prefix) {
+				// A default route: the way out of the network, only ::/0
+				// (IPv4 is never exported), and only from a gateway whose
+				// grant the owner marked as an Internet border.
+				if !p.Prefix.Addr().Is6() {
+					return fmt.Errorf("%w: %v: only ::/0 is a default route a grant may carry", ErrAuthority, p.Prefix)
+				}
+				if g == nil || !g.Internet || (g.Role != RoleGateway && g.Role != RoleBorder) ||
+					(g.Evidence != EvidenceGrant && g.Evidence != EvidenceAttestation && g.Evidence != EvidenceOrigin) {
+					return fmt.Errorf("%w: no live grant makes %x the network's Internet border", ErrAuthority, r.Gateway[:8])
+				}
+				continue
+			}
 			if g == nil || !g.reaches(p.Prefix) || (g.Evidence != EvidenceGrant && g.Evidence != EvidenceAttestation && g.Evidence != EvidenceOrigin) {
 				return fmt.Errorf("%w: no live grant gives %x the prefix %v", ErrAuthority, r.Gateway[:8], p.Prefix)
 			}
@@ -223,6 +236,13 @@ func Authorized(r *Route, s *State) error {
 	// NameOf takes no kind but a grant and peering.
 	if g == nil || g.Role != RoleBorder || g.Evidence != EvidenceGrant {
 		return fmt.Errorf("%w: %x holds no live grant as a border gateway", ErrPeering, r.Gateway[:8])
+	}
+	for _, p := range r.Prefixes {
+		if IsDefault(p.Prefix) {
+			// Only an Internet-marked grant carries a default route; a
+			// peering never does, whatever its lists hold.
+			return fmt.Errorf("%w: a default route %v by peering", ErrPeering, p.Prefix)
+		}
 	}
 	ours, theirs := s.peering(s.Network, name.Peer), s.peering(name.Peer, s.Network)
 	for _, p := range []*Peering{ours, theirs} {

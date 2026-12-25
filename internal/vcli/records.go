@@ -153,11 +153,14 @@ type grantArgs struct {
 	// its RSC, in Evidence) or 3 (origin validation).
 	EvidenceKind uint8
 	Evidence     []byte
+	// Internet marks the member's gateway as the network's Internet
+	// border.
+	Internet bool
 }
 
 // buildGrant is the owner's grant to one member.
 func buildGrant(network [32]byte, a grantArgs, seq, exp uint64) (*vrec.Grant, error) {
-	g := &vrec.Grant{Network: network, Member: a.Member, Prefixes: a.Prefixes, Evidence: vrec.EvidenceGrant, Site: []byte(a.Site), Expiry: exp, Sequence: seq}
+	g := &vrec.Grant{Network: network, Member: a.Member, Prefixes: a.Prefixes, Evidence: vrec.EvidenceGrant, Site: []byte(a.Site), Internet: a.Internet, Expiry: exp, Sequence: seq}
 	switch a.EvidenceKind {
 	case 0, vrec.EvidenceGrant:
 		if len(a.Evidence) != 0 {

@@ -171,7 +171,7 @@ func optional(f *record.Fields, k, hi uint64) (uint64, bool, error) {
 
 // DecodeGrant reads a member grant and checks its form.
 func DecodeGrant(body []byte) (*Grant, error) {
-	f, err := top(body, 10, MagicGrant)
+	f, err := top(body, 11, MagicGrant)
 	if err != nil {
 		return nil, err
 	}
@@ -184,6 +184,11 @@ func DecodeGrant(body []byte) (*Grant, error) {
 	}
 	if g.Prefixes, err = decodePrefixes(f, 3, true); err != nil {
 		return nil, err
+	}
+	for _, p := range g.Prefixes {
+		if IsDefault(p.Prefix) {
+			return nil, fmt.Errorf("%w: a grant of %v: a default route is no prefix to grant", ErrField, p.Prefix)
+		}
 	}
 	role, err := f.Uint(4, 1, 254)
 	if err != nil {
@@ -210,6 +215,12 @@ func DecodeGrant(body []byte) (*Grant, error) {
 		if g.Site, err = f.BytesRange(10, 1, MaxSite); err != nil {
 			return nil, err
 		}
+	}
+	if f.Has(11) {
+		if _, err = f.Uint(11, 1, 1); err != nil {
+			return nil, err
+		}
+		g.Internet = true
 	}
 	g.Role, g.Evidence, g.AS, g.HasAS, g.Extra = uint8(role), uint8(ev), uint32(as), has, f.Extra //nolint:gosec // bounded above
 	return g, nil
