@@ -85,6 +85,35 @@ export cannot leak a derived prefix. Run the export on a timer: a revoked
 EE certificate, an expired binding or a withdrawn grant leaves at the
 next run.
 
+### How soon a revocation takes effect
+
+A revoked EE certificate is not seen at once. The delay is the sum of
+these steps, each at most:
+
+| Step | Bound | Set by |
+|---|---|---|
+| The validators' caches hold the new CRL | the interval of the Routinator `update` and the rpki-client sync, plus the publication point's own delay | the timers that refresh the caches (or `-routinator-update`) |
+| The export runs again | the interval of `bvpc export bgp` | its timer |
+| A holder drops its accepted verdict | `TTL`: 10 minutes by default | `BVPC_EVIDENCE_TTL` (module), `evidence.Checker.TTL` (a gateway) |
+
+`bvpc export bgp` is one run: it keeps no verdict from an earlier run,
+so for the export the cache TTL adds nothing. It counts at a holder that
+stays up (the module, a gateway), where a route under the revoked grant is
+taken until its kept verdict runs out.
+
+Recommended timers:
+
+| Timer | Setting |
+|---|---|
+| validator cache refresh | every 5 minutes |
+| `bvpc export bgp` | every 5 minutes, just after the cache refresh |
+| holder `TTL` | 5 minutes or less |
+
+With these, a revocation leaves the border's export within about 10
+minutes and every holder within about 10 minutes of the CRL being
+published. Shorter timers make it sooner and ask the validators and the
+publication points more often.
+
 ## The Internet border: a default route
 
 The export above takes a network's assigned space out to the Internet.

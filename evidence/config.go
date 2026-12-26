@@ -37,6 +37,10 @@ type Settings struct {
 	WorkDir string `json:"work_dir"`
 	// Timeout bounds one validator's answer (DefaultTimeout when zero).
 	Timeout time.Duration `json:"-"`
+	// TTL bounds how long an accepted verdict is kept (DefaultTTL when
+	// zero). A lower value sees a revocation sooner and asks the
+	// validators more often.
+	TTL time.Duration `json:"-"`
 }
 
 // The environment variables SettingsFromEnv reads, after a prefix.
@@ -51,6 +55,7 @@ const (
 	EnvRPKIClientArgs  = "EVIDENCE_RPKI_CLIENT_ARGS"
 	EnvWorkDir         = "EVIDENCE_WORK_DIR"
 	EnvTimeout         = "EVIDENCE_TIMEOUT"
+	EnvTTL             = "EVIDENCE_TTL"
 )
 
 // WarnOne is the warning for settings that name one validator.
@@ -80,12 +85,19 @@ func SettingsFromEnv(getenv func(string) string, prefix string) (Settings, error
 		RPKIClientArgs: list(EnvRPKIClientArgs),
 		WorkDir:        get(EnvWorkDir),
 	}
-	if t := get(EnvTimeout); t != "" {
-		d, err := time.ParseDuration(t)
-		if err != nil || d <= 0 {
-			return Settings{}, fmt.Errorf("%s%s: %q is not a positive duration", prefix, EnvTimeout, t)
+	for _, d := range []struct {
+		name string
+		to   *time.Duration
+	}{{EnvTimeout, &s.Timeout}, {EnvTTL, &s.TTL}} {
+		t := get(d.name)
+		if t == "" {
+			continue
 		}
-		s.Timeout = d
+		v, err := time.ParseDuration(t)
+		if err != nil || v <= 0 {
+			return Settings{}, fmt.Errorf("%s%s: %q is not a positive duration", prefix, d.name, t)
+		}
+		*d.to = v
 	}
 	if err := s.Check(); err != nil {
 		return Settings{}, fmt.Errorf("%sEVIDENCE_*: %w", prefix, err)
@@ -126,6 +138,9 @@ func (s *Settings) Check() error {
 	if s.Timeout < 0 {
 		errs = append(errs, errors.New("a negative timeout"))
 	}
+	if s.TTL < 0 {
+		errs = append(errs, errors.New("a negative verdict TTL"))
+	}
 	return errors.Join(errs...)
 }
 
@@ -147,7 +162,7 @@ func (s *Settings) Validators() []Validator {
 // never accepts kind 3 (no network's policy is read here), and with no
 // validator it refuses every grant by kind 2.
 func (s *Settings) Checker() *Checker {
-	return &Checker{Validators: s.Validators(), Timeout: s.Timeout}
+	return &Checker{Validators: s.Validators(), Timeout: s.Timeout, TTL: s.TTL}
 }
 
 // Warning is what an operator should read about the settings, or "": no
