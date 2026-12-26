@@ -113,6 +113,32 @@ func encode(m cbor.Map) ([]byte, error) {
 	return b, nil
 }
 
+// MinGrantBits6 and MinGrantBits4 are the shortest prefixes a grant gives:
+// a grant of anything wider is refused when it is written and when it is
+// read. A default route is never granted; it passes only by the Internet mark.
+const (
+	MinGrantBits6 = 16
+	MinGrantBits4 = 8
+)
+
+// checkGrantPrefixes refuses a grant's default route and any prefix shorter
+// than its family's minimum.
+func checkGrantPrefixes(ps []Prefix) error {
+	for _, p := range ps {
+		minBits := MinGrantBits6
+		if p.Addr().Is4() {
+			minBits = MinGrantBits4
+		}
+		switch {
+		case IsDefault(p.Prefix):
+			return fmt.Errorf("%w: a grant of %v: a default route is no prefix to grant", ErrField, p.Prefix)
+		case p.Bits() < minBits:
+			return fmt.Errorf("%w: a grant of %v: shorter than /%d", ErrField, p.Prefix, minBits)
+		}
+	}
+	return nil
+}
+
 // Encode writes the grant.
 func (g *Grant) Encode() ([]byte, error) {
 	if err := checkKey(g.Member, "member"); err != nil {
@@ -122,10 +148,8 @@ func (g *Grant) Encode() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range g.Prefixes {
-		if IsDefault(p.Prefix) {
-			return nil, fmt.Errorf("%w: a grant of %v: a default route is no prefix to grant", ErrField, p.Prefix)
-		}
+	if err := checkGrantPrefixes(g.Prefixes); err != nil {
+		return nil, err
 	}
 	switch {
 	case g.Role == 0 || g.Role == 255, g.Evidence == 0 || g.Evidence == 255:

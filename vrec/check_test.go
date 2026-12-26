@@ -305,7 +305,7 @@ func TestNameOf(t *testing.T) {
 	// One name whatever else changes; another name when the subject does.
 	same := func(a, b Record) bool { x, _ := NameOf(a); y, _ := NameOf(b); return x == y }
 	g := vecGrant()
-	g.Sequence, g.Expiry, g.Prefixes = 9, 1, []Prefix{gp("fd00::/8", 8)}
+	g.Sequence, g.Expiry, g.Prefixes = 9, 1, []Prefix{gp("fd00::/16", 16)}
 	g2 := vecGrant()
 	g2.Member = gwB
 	if !same(g, vecGrant()) || same(g2, vecGrant()) {
@@ -575,6 +575,8 @@ func TestRefusedVectors(t *testing.T) {
 		{"refuse-network-period", KindNetwork, record.ErrRange},
 		{"refuse-peering-export-empty", KindPeering, record.ErrList},
 		{"refuse-grant-default", KindGrant, ErrField},
+		{"refuse-grant-short6", KindGrant, ErrField},
+		{"refuse-grant-short4", KindGrant, ErrField},
 		{"refuse-network-space-default", KindNetwork, ErrField},
 	}
 	for _, c := range form {

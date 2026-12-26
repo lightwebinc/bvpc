@@ -256,6 +256,16 @@ def grant_default():
     })
 
 
+def grant_short(net, maxlen):
+    """A grant of a prefix shorter than its family's minimum (/16 for IPv6,
+    /8 for IPv4): refused like a default route."""
+    return mp({
+        0: bs(b"gwg\x01"), 1: bs(NET_X), 2: bs(PUB_A),
+        3: aset([prefix(net, maxlen)]),
+        4: u(1), 5: u(1), 6: bs(b""), 8: u(EXPIRY), 9: u(1),
+    })
+
+
 def grant_border():
     """A grant with no AS number and no site, an IPv4 prefix beside an IPv6
     one, the role border, and a key the format does not define (24, the
@@ -483,6 +493,8 @@ VECTORS = [
     # Refused by form: the record does not decode.
     ("refuse-network-period", 4, OWNER, network(86401)),
     ("refuse-grant-default", 2, OWNER, grant_default()),
+    ("refuse-grant-short6", 2, OWNER, grant_short("2000::/15", 64)),
+    ("refuse-grant-short4", 2, OWNER, grant_short("10.0.0.0/7", 24)),
     ("refuse-network-space-default", 4, OWNER, network_space(("2001:db8:a::/48", "::/0"))),
     ("refuse-peering-export-empty", 5, OWNER, peering_empty_export()),
     ("refuse-route-via-self", 3, GW_A, route_via(PUB_A)),
