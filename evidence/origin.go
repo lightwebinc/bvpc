@@ -58,8 +58,30 @@ func (c *Checker) checkOrigin(ctx context.Context, cl Claim, now time.Time) erro
 	return nil
 }
 
+// vrpFlight is one run of the ROA payload source: done closes when it
+// ends, and v and err are its result (set before done closes).
+type vrpFlight struct {
+	done    chan struct{}
+	v       []VRP
+	err     error
+	waiters int // callers waiting on it now, under Checker.mu
+}
+
 // payloads gives the kept payloads, or asks the source when they are older
-// than TTL.
+// than TTL. Invariants:
+//
+//   - One run at a time: callers that find the payloads stale while a run
+//     is going wait for that run instead of starting another.
+//   - The run is not bound to any one caller's context: it runs under the
+//     first caller's values without its cancellation, bounded by Timeout.
+//     Each caller waits only as long as its own context allows, and one
+//     that gives up is refused validator_down; the run goes on for the rest.
+//   - Only a success is kept, for TTL from the time of the call that started
+//     the run. A failure is given to the callers waiting on that run and
+//     kept no longer: the next caller starts a new run (validator_down is
+//     never cached).
+//   - Forget drops the kept payloads; a run that was going when Forget was
+//     called keeps nothing.
 func (c *Checker) payloads(ctx context.Context, now time.Time) ([]VRP, error) {
 	if c.Origin == nil {
 		return nil, refuse(ReasonOriginNoSource, "no source of validated ROA payloads is configured")
@@ -70,20 +92,48 @@ func (c *Checker) payloads(ctx context.Context, now time.Time) ([]VRP, error) {
 		c.mu.Unlock()
 		return v, nil
 	}
+	f := c.vrpsRun
+	if f == nil {
+		f = &vrpFlight{done: make(chan struct{})}
+		c.vrpsRun = f
+		gen := c.vrpsGen
+		go c.runVRPs(context.WithoutCancel(ctx), f, gen, now)
+	}
+	f.waiters++
 	c.mu.Unlock()
+	select {
+	case <-f.done:
+	case <-ctx.Done():
+		c.mu.Lock()
+		f.waiters--
+		c.mu.Unlock()
+		return nil, refuse(ReasonValidatorDown, "waiting for the ROA payloads: %w", ctx.Err())
+	}
+	if f.err != nil {
+		return nil, refuse(ReasonValidatorDown, "the ROA payloads: %w", f.err)
+	}
+	return f.v, nil
+}
+
+// runVRPs runs the source once for f, keeps a success unless Forget was
+// called since the run began (gen), and ends the flight.
+func (c *Checker) runVRPs(ctx context.Context, f *vrpFlight, gen uint64, now time.Time) {
 	vctx, cancel := context.WithTimeout(ctx, orDur(c.Timeout, DefaultTimeout))
 	defer cancel()
 	v, err := c.Origin.VRPs(vctx)
 	if err == nil && vctx.Err() != nil {
 		err = vctx.Err()
 	}
-	if err != nil {
-		return nil, refuse(ReasonValidatorDown, "the ROA payloads: %w", err)
-	}
+	f.v, f.err = v, err
 	c.mu.Lock()
-	c.vrps, c.vrpsAt, c.vrpsSet = v, now, true
+	if err == nil && c.vrpsGen == gen {
+		c.vrps, c.vrpsAt, c.vrpsSet = v, now, true
+	}
+	if c.vrpsRun == f {
+		c.vrpsRun = nil
+	}
 	c.mu.Unlock()
-	return v, nil
+	close(f.done)
 }
 
 // VRPs runs `routinator vrps -n --complete -f json` with the Routinator's
