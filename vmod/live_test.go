@@ -78,5 +78,7 @@ func TestLiveEvidence(t *testing.T) {
 	r2.cfg.Evidence, r2.now = r.cfg.Evidence, r.now
 	r2.mount(r2.tracker)
 	r2.must(r2.owner.Carry(t, g))
-	r2.refused("revoked", r2.gw.Carry(t, r2.route("2001:db8:a:1::/64", 1, vtest.Later)), vrec.ReasonEvidence, false)
+	// Routinator, asked first, proves no reason for a revocation (exit 1),
+	// so the refusal is validator_down: refused for now, sent again.
+	r2.refused("revoked", r2.gw.Carry(t, r2.route("2001:db8:a:1::/64", 1, vtest.Later)), vrec.ReasonEvidence, true)
 }

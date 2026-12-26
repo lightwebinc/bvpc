@@ -115,7 +115,7 @@ facts this package reads itself:
 | now is before the RSC's EE notBefore | `not_yet_valid` |
 | now is at or past the EE notAfter | `expired` |
 | the RSC does not list the binding's SHA-256 once without a file name | `digest_not_listed` |
-| anything else, a revoked EE certificate included | `rsc_invalid` |
+| anything else, a revoked EE certificate included | `rsc_invalid` from rpki-client; `validator_down` from Routinator |
 
 The tool's own words stay in the refusal's detail, for the reader.
 `revoked` is kept for other checkers; these two validators never give it.
@@ -124,7 +124,7 @@ The tool's own words stay in the refusal's detail, for the reader.
 |---|---|
 | Routinator exits 0 with the success line | accept |
 | Routinator exits 0 without it | `validator_down` |
-| Routinator exits with another status | a refusal, named as above |
+| Routinator exits with another status | `expired`, `not_yet_valid` or `digest_not_listed` when the facts above prove one; otherwise `validator_down`, since Routinator exits 1 for an outage (no cache) as for a refusal |
 | rpki-client exits other than 0, or its output is not one JSON object of type `rsc` | `validator_down` |
 | rpki-client `validation` other than `OK` | a refusal, named as above |
 
@@ -265,7 +265,7 @@ the RPKI already says what it may originate.
 
 | Test | What it shows |
 |---|---|
-| `evidence` package tests | every refusal above against fake validators, the RSC reading, the cache rules (with `CheckGrant`'s `maxAge` and verdict time), each real validator's output read as above (scripts stand in for the tools); `TestCapturedOutputs` replays the outputs both tools wrote in `TestLive` (`evidence/testdata/validators`), as written and with every line of their words replaced, and the reasons do not change |
+| `evidence` package tests | every refusal above against fake validators, the RSC reading, the cache rules (with `CheckGrant`'s `maxAge` and verdict time), each real validator's output read as above (scripts stand in for the tools); `TestCapturedOutputs` replays the outputs both tools wrote in `TestLive` and a Routinator run with no cache (`evidence/testdata/validators`), as written and with every line of their words replaced, and the reasons do not change |
 | `TestLive` (`make rsc`) | with a lab trust anchor made at run time (`test/rsc/mkrsc.py`) and both real validators: a good grant accepted; digest not listed, key differs, AS outside, AS overclaimed, prefix outside, expired, revoked, each validator down or slow, all refused. Skipped where Routinator, rpki-client, rsync or Python `cryptography` are missing |
 | `vrec` vectors | the binding byte for byte against `tools/vectors/gen.py`, and six bindings the decoder refuses |
 | vmod `TestEvidenceKind2`, vlook `TestCollectEvidenceKind2` | a route under a grant by kind 2 taken when the validators accept; refused with no checker, no validator, a validator that refuses or is down, or evidence for another key |
@@ -280,5 +280,5 @@ What `TestLive` saw, Routinator 0.16.2 and rpki-client 9.7:
 | binding not listed | `digest_not_listed` | `digest_not_listed` | `digest_not_listed` |
 | RSC lists an AS number its EE certificate does not hold | `rsc_invalid` | `rsc_invalid` | `as_outside` (check 6, before the validators) |
 | EE certificate expired | `expired` | `expired` | `expired` |
-| EE certificate revoked | `rsc_invalid` | `rsc_invalid` | `rsc_invalid` |
-| a validator missing or slow, rpki-client without its cache | | | `validator_down` |
+| EE certificate revoked | `validator_down` | `rsc_invalid` | `validator_down` (Routinator is asked first) |
+| a validator missing, without its cache, or slow | | | `validator_down` |

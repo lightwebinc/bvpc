@@ -160,8 +160,8 @@ func (r *Routinator) args(rscPath, docPath string) []string {
 
 // Validate runs `routinator rsc --document DOC RSC`. It accepts only an
 // exit status of 0 with the line that says validation succeeded; anything
-// else at exit 0 is validator_down. Another exit status is a refusal,
-// named by refusedReason.
+// else at exit 0 is validator_down. Another exit status is a refusal
+// named by refusedReason when that proves a reason, else validator_down.
 func (r *Routinator) Validate(ctx context.Context, rsc, doc []byte) error {
 	rp, dp, done, err := files(r.WorkDir, rsc, doc)
 	if err != nil {
@@ -180,7 +180,13 @@ func (r *Routinator) Validate(ctx context.Context, rsc, doc []byte) error {
 	case err == nil:
 		return refuse(ReasonValidatorDown, "routinator: exit 0 without success: %s", lastLines(all))
 	case errors.As(err, &exit) && exit.ExitCode() > 0:
-		return refuse(refusedReason(rsc, doc, clock()), "routinator: exit %d: %s", exit.ExitCode(), lastLines(all))
+		// Exit 1 is any failure, an outage (no cache) too: only a reason
+		// this package proves itself is definite; otherwise validator_down.
+		r := refusedReason(rsc, doc, clock())
+		if r == ReasonInvalid {
+			r = ReasonValidatorDown
+		}
+		return refuse(r, "routinator: exit %d: %s", exit.ExitCode(), lastLines(all))
 	}
 	return refuse(ReasonValidatorDown, "routinator: %v: %s", err, lastLines(all))
 }

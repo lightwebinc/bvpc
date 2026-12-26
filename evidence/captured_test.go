@@ -34,9 +34,10 @@ func TestCapturedOutputs(t *testing.T) {
 	}{
 		{"routinator-good", "good.sig", "binding.cbor", ""},
 		{"routinator-digest", "good.sig", "other.cbor", ReasonDigest},
-		{"routinator-overclaim", "overclaim.sig", "binding.cbor", ReasonInvalid},
+		{"routinator-overclaim", "overclaim.sig", "binding.cbor", ReasonValidatorDown},
 		{"routinator-expired", "expired.sig", "binding.cbor", ReasonExpired},
-		{"routinator-revoked", "revoked.sig", "binding.cbor", ReasonInvalid},
+		{"routinator-revoked", "revoked.sig", "binding.cbor", ReasonValidatorDown},
+		{"routinator-nocache", "good.sig", "binding.cbor", ReasonValidatorDown},
 		{"rpki-client-good", "good.sig", "binding.cbor", ""},
 		{"rpki-client-digest", "good.sig", "other.cbor", ReasonDigest},
 		{"rpki-client-overclaim", "overclaim.sig", "binding.cbor", ReasonInvalid},

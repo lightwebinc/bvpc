@@ -159,8 +159,12 @@ func TestLive(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			err := v.Validate(ctx, rsc, doc)
 			cancel()
-			if got := Reason(err); got != want {
-				t.Errorf("%s: %s says %q (%v), want %q", name, v.Name(), got, err, want)
+			w := want
+			if w == ReasonInvalid && v == Validator(l.routinator) {
+				w = ReasonValidatorDown // Routinator's exit 1 proves no reason
+			}
+			if got := Reason(err); got != w {
+				t.Errorf("%s: %s says %q (%v), want %q", name, v.Name(), got, err, w)
 			} else {
 				t.Logf("%-22s %-12s %s", name, v.Name(), orAccept(got))
 			}
@@ -222,12 +226,13 @@ func TestLive(t *testing.T) {
 	l.py("repo", l.out, "--revoke", "revoked")
 	l.sync()
 	// Neither tool says "revoked" in a machine-readable form: the
-	// refusal is rsc_invalid, the tools' words in its detail.
+	// refusal is rsc_invalid from rpki-client and validator_down from
+	// Routinator (asked first), the tools' words in the detail.
 	direct("revoked", revoked, bb, ReasonInvalid)
-	if err := c.Check(context.Background(), vrec.EvidenceAttestation, ev, claim, time.Now().Add(2*time.Second)); Reason(err) != ReasonInvalid {
+	if err := c.Check(context.Background(), vrec.EvidenceAttestation, ev, claim, time.Now().Add(2*time.Second)); Reason(err) != ReasonValidatorDown {
 		t.Fatalf("after revocation and TTL: %v", err)
 	}
-	t.Logf("%-22s checker      %s", "revoked", ReasonInvalid)
+	t.Logf("%-22s checker      %s", "revoked", ReasonValidatorDown)
 
 	// The same evidence in a grant, through vrec.
 	g := &vrec.Grant{Member: key, Prefixes: claim.Prefixes, Role: vrec.RoleGateway, Evidence: vrec.EvidenceAttestation,

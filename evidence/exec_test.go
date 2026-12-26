@@ -34,7 +34,7 @@ func TestValidatorOutputs(t *testing.T) {
 		want string
 	}{
 		"routinator ok": {&Routinator{Path: stub(t, `echo "Validation of these documents succeeded:"`)}, ""},
-		"routinator exit 1 with the success line": {&Routinator{Path: stub(t, `echo "Validation of these documents succeeded"; exit 1`)}, ReasonInvalid},
+		"routinator exit 1 with the success line": {&Routinator{Path: stub(t, `echo "Validation of these documents succeeded"; exit 1`)}, ReasonValidatorDown},
 		"routinator over the cap then success":    {&Routinator{Path: stub(t, `head -c 5000000 /dev/zero | tr '\0' x; echo; echo "Validation of these documents succeeded"`)}, ReasonValidatorDown},
 		"rpki-client exit 1 with OK JSON": {&RPKIClient{TALs: []string{"x"}, Path: stub(t,
 			`echo '{"type":"rsc","validation":"OK","filenamesandhashes":[{"hash_digest":"`+dg+`"}]}'; exit 1`)}, ReasonValidatorDown},
@@ -44,9 +44,9 @@ func TestValidatorOutputs(t *testing.T) {
 			`printf '{"type":"rsc","validation":"OK","filenamesandhashes":[{"hash_digest":"`+dg+`"}]}'; head -c 5000000 /dev/zero | tr '\0' ' '`)}, ReasonValidatorDown},
 		"routinator exit 0 only": {&Routinator{Path: stub(t, `exit 0`)}, ReasonValidatorDown},
 		"routinator revoked": {&Routinator{Path: stub(t, `echo "[ERROR] Valdation failed: certificate has been revoked" >&2
-echo "[ERROR] RSC did not validate." >&2; exit 1`)}, ReasonInvalid},
-		"routinator no match":   {&Routinator{Path: stub(t, `echo "Failed to match document to valid entry in the check list" >&2; exit 1`)}, ReasonInvalid},
-		"routinator other fail": {&Routinator{Path: stub(t, `echo "Fatal: no cache" >&2; exit 1`)}, ReasonInvalid},
+echo "[ERROR] RSC did not validate." >&2; exit 1`)}, ReasonValidatorDown},
+		"routinator no match":   {&Routinator{Path: stub(t, `echo "Failed to match document to valid entry in the check list" >&2; exit 1`)}, ReasonValidatorDown},
+		"routinator other fail": {&Routinator{Path: stub(t, `echo "Fatal: no cache" >&2; exit 1`)}, ReasonValidatorDown},
 		"routinator missing":    {&Routinator{Path: "/nonexistent/routinator"}, ReasonValidatorDown},
 		"routinator no path":    {&Routinator{}, ReasonValidatorDown},
 		"routinator chatty":     {&Routinator{Path: stub(t, `head -c 5000000 /dev/zero; echo "Validation of these documents succeeded"`)}, ReasonValidatorDown},
