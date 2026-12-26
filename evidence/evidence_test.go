@@ -251,6 +251,12 @@ func TestRefusals(t *testing.T) {
 		{"not yet valid", nil, nil, t0.Add(-2 * time.Hour), ReasonNotYet},
 		{"revoked", nil, func() []Validator { return []Validator{&Fake{Err: revoked}} }, t0, ReasonRevoked},
 		{"revoked by the second", nil, func() []Validator { return []Validator{&Fake{}, &Fake{Err: revoked}} }, t0, ReasonRevoked},
+		{"a refusal wins over the first's outage", nil, func() []Validator {
+			return []Validator{&Fake{Err: &Refusal{Reason: ReasonValidatorDown, Err: errors.New("no cache")}}, &Fake{Err: revoked}}
+		}, t0, ReasonRevoked},
+		{"down only when none is definite", nil, func() []Validator {
+			return []Validator{&Fake{}, &Fake{Err: errors.New("broken")}}
+		}, t0, ReasonValidatorDown},
 		{"validator down", nil, func() []Validator { return []Validator{&Fake{Err: errors.New("exec: not found")}} }, t0, ReasonValidatorDown},
 		{"second validator down", nil, func() []Validator { return []Validator{&Fake{}, &Fake{Err: errors.New("killed")}} }, t0, ReasonValidatorDown},
 		{"validator slow", nil, func() []Validator { return []Validator{&Fake{Delay: time.Second}} }, t0, ReasonValidatorDown},

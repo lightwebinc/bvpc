@@ -1,0 +1,22 @@
+{
+	"file": "/var/tmp/TestLive3577801924/001/work/bvpc-evidence-2560505565/evidence.sig",
+	"hash_id": "HQtYXNHJVBQEhHJInSxjJosXMl4X4rBgGruMriqJbFQ=",
+	"type": "rsc",
+	"ski": "301D4A6E1586AFB3674735E502BDC1B98E663015",
+	"cert_issuer": "/CN=bvpc-lab-ta",
+	"cert_serial": "6B",
+	"aki": "244D4AC1B9E8FC830442F53094F5A80D5339D528",
+	"aia": "rsync://rpki.example/repo/ta.cer",
+	"signing_time": 1798257093,
+	"valid_since": 1798256793,
+	"valid_until": 1800848793,
+	"signed_with_resources": [
+		{ "asid": 64500 },
+		{ "ip_prefix": "2001:db8:100::/40" }
+	],
+	"filenamesandhashes": [
+		{ "hash_digest": "mmpAI8FjLvLvArN9ioYXqRddYz2VRcp/zeez308Ru3g=" }
+	],
+	"validation": "Failed",
+	"error": "certificate revoked on Sat 26 Dec 2026 03:46:34 +0000"
+}

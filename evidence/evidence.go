@@ -49,7 +49,7 @@ const (
 	ReasonPrefixOutside  = "prefix_outside"    // a prefix of the binding is outside the RSC's resources
 	ReasonNotYet         = "not_yet_valid"     // the EE certificate is not valid yet
 	ReasonExpired        = "expired"           // the binding's not-after or the EE certificate's has passed
-	ReasonRevoked        = "revoked"           // a validator found the EE certificate revoked
+	ReasonRevoked        = "revoked"           // a checker found the EE certificate revoked; Routinator and rpki-client report it as rsc_invalid
 	ReasonInvalid        = "rsc_invalid"       // a validator refused the RSC for another reason
 	ReasonValidatorDown  = "validator_down"    // a validator did not answer, or not as expected
 	ReasonNoValidator    = "no_validator"      // the checker has no validator configured
@@ -427,30 +427,46 @@ func (c *Checker) checkRSC(ctx context.Context, ev []byte, cl Claim, now time.Ti
 	return now, err
 }
 
-// validate asks every validator in turn; the first refusal stands.
+// validate asks every validator in turn. The first definite refusal
+// stands; validator_down is returned only when no validator gives a
+// definite answer, so one validator's outage never hides another's
+// refusal (Routinator proves no reason for a revocation, rpki-client does).
 func (c *Checker) validate(ctx context.Context, k *Kind2) error {
+	var down error
 	for _, v := range c.Validators {
-		if v == nil {
-			return refuse(ReasonNoValidator, "a nil validator")
-		}
-		vctx, cancel := context.WithTimeout(ctx, orDur(c.Timeout, DefaultTimeout))
-		err := v.Validate(vctx, k.RSCBytes, k.BindingBytes)
-		cerr := vctx.Err()
-		cancel()
-		switch {
-		case err == nil && cerr == nil:
-			continue
-		case cerr != nil:
-			return refuse(ReasonValidatorDown, "%s: %w", v.Name(), cerr)
-		case Reason(err) != "":
-			var r *Refusal
-			errors.As(err, &r)
-			return &Refusal{Reason: r.Reason, Err: fmt.Errorf("%s: %w", v.Name(), r.Err)}
-		default:
-			return refuse(ReasonValidatorDown, "%s: %w", v.Name(), err)
+		if err := c.ask(ctx, v, k); err != nil {
+			if Reason(err) != ReasonValidatorDown {
+				return err
+			}
+			if down == nil {
+				down = err
+			}
 		}
 	}
-	return nil
+	return down
+}
+
+// ask asks one validator.
+func (c *Checker) ask(ctx context.Context, v Validator, k *Kind2) error {
+	if v == nil {
+		return refuse(ReasonNoValidator, "a nil validator")
+	}
+	vctx, cancel := context.WithTimeout(ctx, orDur(c.Timeout, DefaultTimeout))
+	err := v.Validate(vctx, k.RSCBytes, k.BindingBytes)
+	cerr := vctx.Err()
+	cancel()
+	switch {
+	case err == nil && cerr == nil:
+		return nil
+	case cerr != nil:
+		return refuse(ReasonValidatorDown, "%s: %w", v.Name(), cerr)
+	case Reason(err) != "":
+		var r *Refusal
+		errors.As(err, &r)
+		return &Refusal{Reason: r.Reason, Err: fmt.Errorf("%s: %w", v.Name(), r.Err)}
+	default:
+		return refuse(ReasonValidatorDown, "%s: %w", v.Name(), err)
+	}
 }
 
 func (c *Checker) cached(key [32]byte, now time.Time) (error, time.Time, bool) { //nolint:revive,staticcheck // the error is the verdict

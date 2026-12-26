@@ -21,7 +21,9 @@ func stub(t *testing.T, body string) string {
 }
 
 // TestValidatorOutputs: what each real validator's answer is read as. Only
-// the exact success form is an accept.
+// the exact success form is an accept. The stubs' RSC does not parse, so a
+// refusal by a validator is rsc_invalid whatever its words
+// (TestCapturedOutputs reads real outputs and RSCs).
 func TestValidatorOutputs(t *testing.T) {
 	doc := []byte("binding")
 	d := sha256.Sum256(doc)
@@ -42,8 +44,8 @@ func TestValidatorOutputs(t *testing.T) {
 			`printf '{"type":"rsc","validation":"OK","filenamesandhashes":[{"hash_digest":"`+dg+`"}]}'; head -c 5000000 /dev/zero | tr '\0' ' '`)}, ReasonValidatorDown},
 		"routinator exit 0 only": {&Routinator{Path: stub(t, `exit 0`)}, ReasonValidatorDown},
 		"routinator revoked": {&Routinator{Path: stub(t, `echo "[ERROR] Valdation failed: certificate has been revoked" >&2
-echo "[ERROR] RSC did not validate." >&2; exit 1`)}, ReasonRevoked},
-		"routinator no match":   {&Routinator{Path: stub(t, `echo "Failed to match document to valid entry in the check list" >&2; exit 1`)}, ReasonDigest},
+echo "[ERROR] RSC did not validate." >&2; exit 1`)}, ReasonValidatorDown},
+		"routinator no match":   {&Routinator{Path: stub(t, `echo "Failed to match document to valid entry in the check list" >&2; exit 1`)}, ReasonValidatorDown},
 		"routinator other fail": {&Routinator{Path: stub(t, `echo "Fatal: no cache" >&2; exit 1`)}, ReasonValidatorDown},
 		"routinator missing":    {&Routinator{Path: "/nonexistent/routinator"}, ReasonValidatorDown},
 		"routinator no path":    {&Routinator{}, ReasonValidatorDown},
@@ -53,7 +55,7 @@ echo "[ERROR] RSC did not validate." >&2; exit 1`)}, ReasonRevoked},
 		"rpki-client named only": {&RPKIClient{TALs: []string{"x"}, Path: stub(t,
 			`echo '{"type":"rsc","validation":"OK","filenamesandhashes":[{"filename":"b","hash_digest":"`+dg+`"}]}'`)}, ReasonDigest},
 		"rpki-client failed, exit 0": {&RPKIClient{TALs: []string{"x"}, Path: stub(t,
-			`echo '{"type":"rsc","validation":"Failed","error":"certificate revoked","filenamesandhashes":[{"hash_digest":"`+dg+`"}]}'`)}, ReasonRevoked},
+			`echo '{"type":"rsc","validation":"Failed","error":"certificate revoked","filenamesandhashes":[{"hash_digest":"`+dg+`"}]}'`)}, ReasonInvalid},
 		"rpki-client other failure": {&RPKIClient{TALs: []string{"x"}, Path: stub(t,
 			`echo '{"type":"rsc","validation":"Failed, resource not subset"}'`)}, ReasonInvalid},
 		"rpki-client no validation": {&RPKIClient{TALs: []string{"x"}, Path: stub(t, `echo '{"type":"rsc"}'`)}, ReasonInvalid},

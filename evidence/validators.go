@@ -16,6 +16,9 @@ import (
 	"time"
 )
 
+// clock is the time a refusal is named at; tests pin it.
+var clock = time.Now
+
 // maxOutput bounds what this package reads of a validator's output.
 const maxOutput = 4 << 20
 
@@ -68,15 +71,32 @@ func files(dir string, rsc, doc []byte) (rscPath, docPath string, done func(), e
 	return rscPath, docPath, done, nil
 }
 
-// classify names a validator's refusal from its words.
-func classify(text string) string {
-	t := strings.ToLower(text)
+// refusedReason names a validator's refusal from facts this package reads
+// itself, never from the validator's words: the RSC's EE certificate dates
+// against now, and the checklist against the document's SHA-256. Neither
+// Routinator nor rpki-client says in a machine-readable form why it refused
+// (Routinator gives only its exit status, rpki-client a "Failed" without a
+// code), so a refusal these facts do not explain, a revocation among them,
+// is rsc_invalid. The validator's words stay in the detail, for the reader.
+func refusedReason(rsc, doc []byte, now time.Time) string {
+	r, err := ParseRSC(rsc)
+	if err != nil {
+		return ReasonInvalid
+	}
 	switch {
-	case strings.Contains(t, "revoked"):
-		return ReasonRevoked
-	case strings.Contains(t, "expired"), strings.Contains(t, "after not_after"):
+	case now.Before(r.NotBefore):
+		return ReasonNotYet
+	case !now.Before(r.NotAfter):
 		return ReasonExpired
-	case strings.Contains(t, "failed to match document"):
+	}
+	d := sha256.Sum256(doc)
+	n := 0
+	for _, e := range r.Checklist {
+		if !e.HasName && e.Digest == d {
+			n++
+		}
+	}
+	if n != 1 {
 		return ReasonDigest
 	}
 	return ReasonInvalid
@@ -139,7 +159,9 @@ func (r *Routinator) args(rscPath, docPath string) []string {
 }
 
 // Validate runs `routinator rsc --document DOC RSC`. It accepts only an
-// exit status of 0 with the line that says validation succeeded.
+// exit status of 0 with the line that says validation succeeded; anything
+// else at exit 0 is validator_down. Another exit status is a refusal
+// named by refusedReason when that proves a reason, else validator_down.
 func (r *Routinator) Validate(ctx context.Context, rsc, doc []byte) error {
 	rp, dp, done, err := files(r.WorkDir, rsc, doc)
 	if err != nil {
@@ -157,9 +179,14 @@ func (r *Routinator) Validate(ctx context.Context, rsc, doc []byte) error {
 		return nil
 	case err == nil:
 		return refuse(ReasonValidatorDown, "routinator: exit 0 without success: %s", lastLines(all))
-	case errors.As(err, &exit) && exit.ExitCode() > 0 &&
-		(bytes.Contains(all, []byte("RSC did not validate")) || bytes.Contains(all, []byte("Failed to match document"))):
-		return refuse(classify(string(all)), "routinator: %s", lastLines(all))
+	case errors.As(err, &exit) && exit.ExitCode() > 0:
+		// Exit 1 is any failure, an outage (no cache) too: only a reason
+		// this package proves itself is definite; otherwise validator_down.
+		r := refusedReason(rsc, doc, clock())
+		if r == ReasonInvalid {
+			r = ReasonValidatorDown
+		}
+		return refuse(r, "routinator: exit %d: %s", exit.ExitCode(), lastLines(all))
 	}
 	return refuse(ReasonValidatorDown, "routinator: %v: %s", err, lastLines(all))
 }
@@ -236,7 +263,7 @@ func (r *RPKIClient) Validate(ctx context.Context, rsc, doc []byte) error {
 		return refuse(ReasonValidatorDown, "rpki-client: an object of type %q", o.Type)
 	}
 	if o.Validation != "OK" {
-		return refuse(classify(o.Error+" "+string(errOut)), "rpki-client: %s %s", o.Validation, o.Error)
+		return refuse(refusedReason(rsc, doc, clock()), "rpki-client: %s %s %s", o.Validation, o.Error, lastLines(errOut))
 	}
 	d := sha256.Sum256(doc)
 	want := base64.StdEncoding.EncodeToString(d[:])
