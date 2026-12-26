@@ -40,8 +40,8 @@ func TestCacheKeyWholeEvidence(t *testing.T) {
 	if err := c.Check(context.Background(), vrec.EvidenceAttestation, ev1, f.claim, t0); err != nil {
 		t.Fatal(err)
 	}
-	v.Err = &Refusal{Reason: ReasonRevoked, Err: errors.New("revoked")}
-	if err := c.Check(context.Background(), vrec.EvidenceAttestation, ev2, f.claim, t0); Reason(err) != ReasonRevoked || v.Calls() != 2 {
+	v.Err = &Refusal{Reason: ReasonInvalid, Err: errors.New("revoked")}
+	if err := c.Check(context.Background(), vrec.EvidenceAttestation, ev2, f.claim, t0); Reason(err) != ReasonInvalid || v.Calls() != 2 {
 		t.Fatalf("second binding served from the first one's verdict: %v, %d calls", err, v.Calls())
 	}
 }

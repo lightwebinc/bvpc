@@ -49,7 +49,6 @@ const (
 	ReasonPrefixOutside  = "prefix_outside"    // a prefix of the binding is outside the RSC's resources
 	ReasonNotYet         = "not_yet_valid"     // the EE certificate is not valid yet
 	ReasonExpired        = "expired"           // the binding's not-after or the EE certificate's has passed
-	ReasonRevoked        = "revoked"           // a checker found the EE certificate revoked; Routinator and rpki-client report it as rsc_invalid
 	ReasonInvalid        = "rsc_invalid"       // a validator refused the RSC for another reason
 	ReasonValidatorDown  = "validator_down"    // a validator did not answer, or not as expected
 	ReasonNoValidator    = "no_validator"      // the checker has no validator configured
@@ -59,7 +58,7 @@ const (
 
 // Reasons are every reason this package refuses by.
 var Reasons = []string{ReasonForm, ReasonKind, ReasonKey, ReasonAS, ReasonPrefixUnbound, ReasonDigest, ReasonASOutside,
-	ReasonPrefixOutside, ReasonNotYet, ReasonExpired, ReasonRevoked, ReasonInvalid, ReasonValidatorDown, ReasonNoValidator,
+	ReasonPrefixOutside, ReasonNotYet, ReasonExpired, ReasonInvalid, ReasonValidatorDown, ReasonNoValidator,
 	ReasonOriginInvalid, ReasonOriginNoSource}
 
 // Refusal is why evidence was refused.
@@ -257,7 +256,7 @@ type Validator interface {
 // Defaults of a Checker.
 const (
 	DefaultTimeout    = 30 * time.Second
-	DefaultTTL        = 10 * time.Minute
+	DefaultTTL        = 5 * time.Minute
 	DefaultRefusedTTL = time.Minute
 	DefaultMaxEntries = 4096
 )
@@ -274,9 +273,10 @@ type Checker struct {
 	// Timeout bounds one validator's answer (DefaultTimeout).
 	Timeout time.Duration
 	// TTL bounds how long an accepted verdict is kept, and the ROA
-	// payloads (DefaultTTL). An accepted verdict is also kept no later
-	// than the evidence's expiry, so a revoked certificate is seen within
-	// TTL.
+	// payloads (DefaultTTL, 5 minutes: the recommended validator cache
+	// refresh). An accepted verdict is also kept no later than the
+	// evidence's expiry, so a holder sees a revocation at most TTL after
+	// the validators' caches hold the new CRL.
 	TTL time.Duration
 	// RefusedTTL bounds how long a validator's refusal is kept
 	// (DefaultRefusedTTL). A validator that did not answer is not kept.
