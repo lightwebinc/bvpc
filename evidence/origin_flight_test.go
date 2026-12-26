@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/lightwebinc/bvpc/vrec"
 )
 
 // gatedVRPs counts its runs; each run waits for release, then gives vrps
@@ -166,4 +168,91 @@ func waiting(c *Checker) int {
 		return 0
 	}
 	return c.vrpsRun.waiters
+}
+
+// stuckVRPs ignores its context and never returns until unstuck.
+type stuckVRPs struct {
+	runs    atomic.Int32
+	started chan struct{}
+	unstuck chan struct{}
+}
+
+func (s *stuckVRPs) VRPs(context.Context) ([]VRP, error) {
+	s.runs.Add(1)
+	s.started <- struct{}{}
+	<-s.unstuck
+	return []VRP{{AS: 64500, Prefix: netip.MustParsePrefix("2001:db8:100::/40"), MaxLength: 64}}, nil
+}
+
+// TestVRPsSourceIgnoresContext: a source that ignores its context and never
+// returns does not hold the flight. Its waiters are refused validator_down
+// at Timeout, the flight is dropped, a later call starts a new run, and the
+// stuck run's late answer is not kept.
+func TestVRPsSourceIgnoresContext(t *testing.T) {
+	s := &stuckVRPs{started: make(chan struct{}, 8), unstuck: make(chan struct{})}
+	defer close(s.unstuck)
+	c := &Checker{AcceptOrigin: true, Origin: s, Timeout: 20 * time.Millisecond}
+	var wg sync.WaitGroup
+	errs := make([]error, 4)
+	for i := range errs {
+		wg.Add(1)
+		go func() { defer wg.Done(); _, errs[i] = c.payloads(context.Background(), t0) }()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if Reason(err) != ReasonValidatorDown {
+			t.Fatalf("caller %d: %v, want %s", i, err, ReasonValidatorDown)
+		}
+	}
+	c.mu.Lock()
+	going, set := c.vrpsRun != nil, c.vrpsSet
+	c.mu.Unlock()
+	if going || set {
+		t.Fatalf("after Timeout: flight kept %v, payloads kept %v", going, set)
+	}
+	if n := s.runs.Load(); n != 1 {
+		t.Fatalf("%d runs, want 1", n)
+	}
+	if _, err := c.payloads(context.Background(), t0); Reason(err) != ReasonValidatorDown || s.runs.Load() != 2 {
+		t.Fatalf("later call: %v, %d runs, want validator_down and a new run", err, s.runs.Load())
+	}
+}
+
+// TestCheckerClose: Close cancels the run going now (its waiter is refused
+// validator_down, nothing is kept) and every later call is validator_down
+// without asking the source.
+func TestCheckerClose(t *testing.T) {
+	g := newGated(nil)
+	c := &Checker{AcceptOrigin: true, Origin: g, Timeout: time.Hour}
+	done := make(chan error, 1)
+	go func() { _, err := c.payloads(context.Background(), t0); done <- err }()
+	<-g.started
+	for waiting(c) < 1 {
+		time.Sleep(time.Millisecond)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; Reason(err) != ReasonValidatorDown {
+		t.Fatalf("in-flight caller after Close: %v, want %s", err, ReasonValidatorDown)
+	}
+	if _, err := c.payloads(context.Background(), t0); Reason(err) != ReasonValidatorDown {
+		t.Fatalf("payloads after Close: %v", err)
+	}
+	cl := Claim{HasAS: true, AS: 64500}
+	if err := c.Check(context.Background(), vrec.EvidenceOrigin, nil, cl, t0); Reason(err) != ReasonValidatorDown {
+		t.Fatalf("Check after Close: %v", err)
+	}
+	if n := g.runs.Load(); n != 1 {
+		t.Fatalf("%d runs, want 1: a call after Close asked the source", n)
+	}
+	c.mu.Lock()
+	set := c.vrpsSet
+	c.mu.Unlock()
+	if set {
+		t.Fatal("a cancelled run kept its payloads")
+	}
+	if err := c.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
 }
