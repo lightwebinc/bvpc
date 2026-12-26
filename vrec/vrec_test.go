@@ -1072,9 +1072,25 @@ func TestEncodeRefuses(t *testing.T) {
 	}
 }
 
+func TestGrantMinimumLength(t *testing.T) {
+	for _, c := range []struct {
+		p  Prefix
+		ok bool
+	}{
+		{gp("2001::/16", 64), true}, {gp("2000::/15", 64), false}, {gp("8000::/1", 1), false},
+		{gp("10.0.0.0/8", 24), true}, {gp("10.0.0.0/7", 24), false}, {gp("0.0.0.0/1", 1), false},
+	} {
+		g := vecGrant()
+		g.Prefixes = []Prefix{c.p}
+		if _, err := g.Encode(); (err == nil) != c.ok || (err != nil && !errors.Is(err, ErrField)) {
+			t.Errorf("%v: %v", c.p.Prefix, err)
+		}
+	}
+}
+
 func TestIPv4(t *testing.T) {
 	g := vecGrant()
-	g.Prefixes = []Prefix{gp("192.0.2.0/24", 32), gp("0.0.0.0/1", 1)}
+	g.Prefixes = []Prefix{gp("192.0.2.0/24", 32), gp("10.0.0.0/8", 8)}
 	b, err := g.Encode()
 	if err != nil {
 		t.Fatal(err)
@@ -1108,7 +1124,7 @@ func TestSizes(t *testing.T) {
 		t.Logf("%-14s body %4d bytes, signed envelope %4d bytes", v.name, len(body), len(env))
 	}
 	// The smallest of each, and the largest a writer can make without kept keys.
-	g := &Grant{Network: netX, Member: gwA, Prefixes: []Prefix{gp("::/1", 1)}, Role: 1, Evidence: 1, Expiry: 1, Sequence: 1}
+	g := &Grant{Network: netX, Member: gwA, Prefixes: []Prefix{gp("2001::/16", 16)}, Role: 1, Evidence: 1, Expiry: 1, Sequence: 1}
 	r := &Route{Network: netX, Gateway: gwA, Prefixes: []Prefix{rp("::/0")}, Locators: []Locator{lo("192.0.2.1:1", 0, 0)},
 		Authority: []Authority{{Kind: 1}}, Expiry: 1, Sequence: 1}
 	p := &Peering{Network: netX, Peer: netY, Import: []Prefix{gp("::/0", 0)}, Borders: [][33]byte{gwB}, Expiry: 1, Sequence: 1}
