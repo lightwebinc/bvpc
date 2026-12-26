@@ -151,7 +151,7 @@ is the gateway's own site test, not this rig's.
 |---|---|---|
 | A, the border, `2001:db8:100::/40` | kind 2, AS 65536 | exported |
 | B, `2001:db8:200::/40` | kind 1 | not exported |
-| C, `2001:db8:300::/40` | kind 2, AS 65536, the RSC's EE certificate revoked | not exported: `validator_down` (Routinator, asked first, proves no reason; its words, "revoked", in the detail) |
+| C, `2001:db8:300::/40` | kind 2, AS 65536, the RSC's EE certificate revoked | not exported: `rsc_invalid` (rpki-client's refusal; Routinator proves no reason; the words, "revoked", in the detail) |
 | D, the network's derived prefix | kind 1 | not exported; the border also holds it in its BGP table |
 
 The upstream's policy refuses invalid and not found routes (RFC 8481:

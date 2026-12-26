@@ -130,6 +130,11 @@ The tool's own words stay in the refusal's detail, for the reader.
 
 Every output not listed is a refusal, never an acceptance.
 
+The checker asks every validator. The first definite refusal stands, and
+it wins over another validator's `validator_down`: with rpki-client
+configured, a revoked EE certificate is a final refusal. `validator_down`
+is returned only when no validator gives a definite answer.
+
 A validator that is missing, exits in a way not listed above, writes more
 than 4 MiB, does not answer within the timeout (30 seconds by default), or
 writes output this package does not read, is `validator_down`. That is a
@@ -280,5 +285,5 @@ What `TestLive` saw, Routinator 0.16.2 and rpki-client 9.7:
 | binding not listed | `digest_not_listed` | `digest_not_listed` | `digest_not_listed` |
 | RSC lists an AS number its EE certificate does not hold | `rsc_invalid` | `rsc_invalid` | `as_outside` (check 6, before the validators) |
 | EE certificate expired | `expired` | `expired` | `expired` |
-| EE certificate revoked | `validator_down` | `rsc_invalid` | `validator_down` (Routinator is asked first) |
+| EE certificate revoked | `validator_down` | `rsc_invalid` | `rsc_invalid` (a definite refusal wins over `validator_down`) |
 | a validator missing, without its cache, or slow | | | `validator_down` |

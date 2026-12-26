@@ -227,12 +227,12 @@ func TestLive(t *testing.T) {
 	l.sync()
 	// Neither tool says "revoked" in a machine-readable form: the
 	// refusal is rsc_invalid from rpki-client and validator_down from
-	// Routinator (asked first), the tools' words in the detail.
+	// Routinator; the checker takes rpki-client's definite refusal.
 	direct("revoked", revoked, bb, ReasonInvalid)
-	if err := c.Check(context.Background(), vrec.EvidenceAttestation, ev, claim, time.Now().Add(2*time.Second)); Reason(err) != ReasonValidatorDown {
+	if err := c.Check(context.Background(), vrec.EvidenceAttestation, ev, claim, time.Now().Add(2*time.Second)); Reason(err) != ReasonInvalid {
 		t.Fatalf("after revocation and TTL: %v", err)
 	}
-	t.Logf("%-22s checker      %s", "revoked", ReasonValidatorDown)
+	t.Logf("%-22s checker      %s", "revoked", ReasonInvalid)
 
 	// The same evidence in a grant, through vrec.
 	g := &vrec.Grant{Member: key, Prefixes: claim.Prefixes, Role: vrec.RoleGateway, Evidence: vrec.EvidenceAttestation,
