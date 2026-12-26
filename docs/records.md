@@ -64,7 +64,7 @@ so anyone computes it from the signer's identity key.
 | 0 | magic | `gwg` `0x01` |
 | 1 | network | 32 bytes, the data topic's TopicID |
 | 2 | member | 33-byte key, valid |
-| 3 | prefixes | list of 1 to 64 prefixes, each with a maximum length; never a default route (`::/0`, `0.0.0.0/0`) |
+| 3 | prefixes | list of 1 to 64 prefixes, each with a maximum length; never a default route (`::/0`, `0.0.0.0/0`), and never shorter than /16 for IPv6 or /8 for IPv4. A writer refuses to sign such a grant and a reader refuses it as `ErrField` |
 | 4 | role | 1 gateway, 2 border gateway: a gateway that may also carry between two peered networks |
 | 5 | evidence kind | 1 the owner's grant; 2 a binding and its RPKI Signed Checklist; 3 origin validation ([evidence.md](evidence.md)) |
 | 6 | evidence | bytes, 0 to 4096; empty for kind 1; for kind 2 the framed binding and RSC; not read for kind 3 |
@@ -432,6 +432,8 @@ It also writes records a reader refuses, as `refuse-*`:
 |---|---|---|
 | `refuse-network-period` | a period of 86,401 seconds | bcommon `record` `ErrRange`, by the decoder |
 | `refuse-grant-default` | a grant of `::/0`: a default route is no prefix to grant | `ErrField`, by the decoder |
+| `refuse-grant-short6` | a grant of `2000::/15`: shorter than the IPv6 minimum of /16 | `ErrField`, by the decoder |
+| `refuse-grant-short4` | a grant of `10.0.0.0/7`: shorter than the IPv4 minimum of /8 | `ErrField`, by the decoder |
 | `refuse-network-space-default` | a network record whose space holds `::/0` | `ErrField`, by the decoder |
 | `refuse-peering-export-empty` | an export list that is given and empty | bcommon `record` `ErrList`, by the decoder |
 | `refuse-route-site` | a route in site `b` under the grant in `grant`, which names site `a` | `ErrSite`, by `Authorized` |

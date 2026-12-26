@@ -138,7 +138,7 @@ bvpc grant withdraw -home /srv/homes/owner $NET -member <key>
 | Flag | Meaning |
 |---|---|
 | `-member` | the member's identity key, 66 hex characters |
-| `-prefix` | `PREFIX` or `PREFIX,MAX`: a prefix the member may use and the longest prefix a route may name inside it. Without `MAX` it is the prefix's own length. Give it once for each prefix |
+| `-prefix` | `PREFIX` or `PREFIX,MAX`: a prefix the member may use and the longest prefix a route may name inside it. Without `MAX` it is the prefix's own length. No shorter than /16 for IPv6 or /8 for IPv4. Give it once for each prefix |
 | `-role` | `member`, or `border` for a gateway that also carries between two peered networks |
 | `-as` | the member's AS number, for stock routers. Only a private one is taken (64512 to 65534, 4200000000 to 4294967294). The site chooses it, and gateways of one site need different ones |
 | `-site` | the site the member's gateway belongs to, 1 to 32 bytes. It is the one site the member's routes may name. Without it the grant names no site, and the member's routes name none |
