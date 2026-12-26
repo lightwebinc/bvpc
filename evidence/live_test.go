@@ -221,11 +221,13 @@ func TestLive(t *testing.T) {
 	}
 	l.py("repo", l.out, "--revoke", "revoked")
 	l.sync()
-	direct("revoked", revoked, bb, ReasonRevoked)
-	if err := c.Check(context.Background(), vrec.EvidenceAttestation, ev, claim, time.Now().Add(2*time.Second)); Reason(err) != ReasonRevoked {
+	// Neither tool says "revoked" in a machine-readable form: the
+	// refusal is rsc_invalid, the tools' words in its detail.
+	direct("revoked", revoked, bb, ReasonInvalid)
+	if err := c.Check(context.Background(), vrec.EvidenceAttestation, ev, claim, time.Now().Add(2*time.Second)); Reason(err) != ReasonInvalid {
 		t.Fatalf("after revocation and TTL: %v", err)
 	}
-	t.Logf("%-22s checker      %s", "revoked", ReasonRevoked)
+	t.Logf("%-22s checker      %s", "revoked", ReasonInvalid)
 
 	// The same evidence in a grant, through vrec.
 	g := &vrec.Grant{Member: key, Prefixes: claim.Prefixes, Role: vrec.RoleGateway, Evidence: vrec.EvidenceAttestation,

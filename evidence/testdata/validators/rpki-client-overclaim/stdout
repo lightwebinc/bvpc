@@ -1,0 +1,21 @@
+{
+	"file": "/var/tmp/TestLive3577801924/001/work/bvpc-evidence-426443654/evidence.sig",
+	"hash_id": "v5oiijwFMnvf0MryLz9qHSoZlUozlUd4IgsgMa+Uc1o=",
+	"type": "rsc",
+	"ski": "29910710F244AD18AB2A3A5DB3EE761610B46AB0",
+	"cert_issuer": "/CN=bvpc-lab-ta",
+	"cert_serial": "69",
+	"aki": "244D4AC1B9E8FC830442F53094F5A80D5339D528",
+	"aia": "rsync://rpki.example/repo/ta.cer",
+	"signing_time": 1798257092,
+	"valid_since": 1798256792,
+	"valid_until": 1800848792,
+	"signed_with_resources": [
+		{ "asid": 64501 },
+		{ "ip_prefix": "2001:db8:100::/40" }
+	],
+	"filenamesandhashes": [
+		{ "hash_digest": "mmpAI8FjLvLvArN9ioYXqRddYz2VRcp/zeez308Ru3g=" }
+	],
+	"validation": "Failed"
+}

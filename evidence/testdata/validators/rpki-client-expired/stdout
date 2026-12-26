@@ -1,0 +1,22 @@
+{
+	"file": "/var/tmp/TestLive3577801924/001/work/bvpc-evidence-511389715/evidence.sig",
+	"hash_id": "V0IYiX3upPVGQMwJEd8EBYQl+PE4ChQoRrb2vxXhhMQ=",
+	"type": "rsc",
+	"ski": "349E35CC722800982E85455B6D87429BE389CA0C",
+	"cert_issuer": "/CN=bvpc-lab-ta",
+	"cert_serial": "6A",
+	"aki": "244D4AC1B9E8FC830442F53094F5A80D5339D528",
+	"aia": "rsync://rpki.example/repo/ta.cer",
+	"signing_time": 1798257092,
+	"valid_since": 1797997592,
+	"valid_until": 1798083992,
+	"signed_with_resources": [
+		{ "asid": 64500 },
+		{ "ip_prefix": "2001:db8:100::/40" }
+	],
+	"filenamesandhashes": [
+		{ "hash_digest": "mmpAI8FjLvLvArN9ioYXqRddYz2VRcp/zeez308Ru3g=" }
+	],
+	"validation": "Failed",
+	"error": "certificate has expired"
+}

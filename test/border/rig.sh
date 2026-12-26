@@ -324,7 +324,7 @@ EXPORT_T=$(since "$t0")
 check "the export permits $P" permits "$P"
 check "the export permits nothing else" test "$(permitted)" = 1
 check "the export says B's grant is not exported: kind 1" grep -q "grant to $KEY_B .* evidence kind 1" "$W/export.err"
-check "the export says C's grant is not exported: evidence refused, revoked" grep -q "grant to $KEY_C .* evidence refused (revoked)" "$W/export.err"
+check "the export says C's grant is not exported: evidence refused, rsc_invalid (revoked)" grep -q "grant to $KEY_C .* evidence refused (rsc_invalid)" "$W/export.err"
 check "the export says D's grant is not exported: kind 1" grep -q "grant to $KEY_D .* evidence kind 1" "$W/export.err"
 if timed 30 installed "$P"; then
 	pass "the upstream installed $P from the border ${T} s after the export was applied (export and checks took $EXPORT_T s)"
@@ -404,7 +404,7 @@ else
 	fail "the route is still at the upstream after the revocation"
 fi
 check "the export permits nothing" test "$(permitted)" = 0
-check "the export says A's evidence is refused: revoked" grep -q "grant to $KEY_A .* evidence refused (revoked)" "$W/export.err"
+check "the export says A's evidence is refused: rsc_invalid (revoked)" grep -q "grant to $KEY_A .* evidence refused (rsc_invalid)" "$W/export.err"
 check "the export removes the network statement" grep -q "^  no network $P\$" "$W/bdr/export.conf"
 refute "the border's table no longer holds $P" in_border "$P"
 refute "revoked: H can no longer reach M" reach hh "$MH"

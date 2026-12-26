@@ -1,0 +1,6 @@
+Validation of these documents succeeded:
+* /var/tmp/TestLive3577801924/001/work/bvpc-evidence-446024042/binding.cbor
+
+It was verified with an RSC with these resources:
+* AS64500
+* 2001:db8:100::/40
