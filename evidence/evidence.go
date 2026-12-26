@@ -293,6 +293,8 @@ type Checker struct {
 	vrps     []VRP
 	vrpsAt   time.Time
 	vrpsSet  bool
+	vrpsRun  *vrpFlight // the source's run going now, if any
+	vrpsGen  uint64     // counts Forget: a run begun before one keeps nothing
 }
 
 // verdict is the validators' answer on one evidence, made at at and kept
@@ -534,4 +536,6 @@ func (c *Checker) Forget() {
 	defer c.mu.Unlock()
 	clear(c.cache)
 	c.vrps, c.vrpsSet = nil, false
+	c.vrpsRun = nil
+	c.vrpsGen++
 }
