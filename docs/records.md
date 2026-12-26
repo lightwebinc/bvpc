@@ -64,7 +64,7 @@ so anyone computes it from the signer's identity key.
 | 0 | magic | `gwg` `0x01` |
 | 1 | network | 32 bytes, the data topic's TopicID |
 | 2 | member | 33-byte key, valid |
-| 3 | prefixes | list of 1 to 64 prefixes, each with a maximum length; never a default route (`::/0`, `0.0.0.0/0`), and never shorter than /16 for IPv6 or /8 for IPv4. A writer refuses to sign such a grant and a reader refuses it as `ErrField` |
+| 3 | prefixes | list of 1 to 64 prefixes, each with a maximum length; never a default route (`::/0`, `0.0.0.0/0`), and never shorter than /16 for IPv6 or /8 for IPv4. A writer refuses to sign such a grant and a reader refuses it as `ErrField`. A grant cannot cover an allocation wider than these: give its parts, each /16 or /8 or longer |
 | 4 | role | 1 gateway, 2 border gateway: a gateway that may also carry between two peered networks |
 | 5 | evidence kind | 1 the owner's grant; 2 a binding and its RPKI Signed Checklist; 3 origin validation ([evidence.md](evidence.md)) |
 | 6 | evidence | bytes, 0 to 4096; empty for kind 1; for kind 2 the framed binding and RSC; not read for kind 3 |

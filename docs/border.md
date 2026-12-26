@@ -101,6 +101,10 @@ so for the export the cache TTL adds nothing. It counts at a holder that
 stays up (the module, a gateway), where a route under the revoked grant is
 taken until its kept verdict runs out.
 
+A validator that does not answer (`validator_down`) is not a revocation.
+The grace that keeps a standing accept through such an outage lives in
+the holder (bgateway `evidence.grace`, 60 seconds), not in bvpc.
+
 Recommended timers:
 
 | Timer | Setting |

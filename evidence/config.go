@@ -38,8 +38,8 @@ type Settings struct {
 	// Timeout bounds one validator's answer (DefaultTimeout when zero).
 	Timeout time.Duration `json:"-"`
 	// TTL bounds how long an accepted verdict is kept (DefaultTTL when
-	// zero). A lower value sees a revocation sooner and asks the
-	// validators more often.
+	// zero), and how long kind 3's validated ROA payloads are kept. A
+	// lower value sees a revocation sooner and asks the validators more often.
 	TTL time.Duration `json:"-"`
 }
 

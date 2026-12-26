@@ -94,6 +94,8 @@ func TestEvidenceConfig(t *testing.T) {
 		"bad timeout":              {"BVPC_EVIDENCE_TIMEOUT": "soon"},
 		"zero timeout":             {"BVPC_EVIDENCE_TIMEOUT": "0s"},
 		"bad TTL":                  {"BVPC_EVIDENCE_TTL": "-1m"},
+		"zero TTL":                 {"BVPC_EVIDENCE_TTL": "0s"},
+		"garbage TTL":              {"BVPC_EVIDENCE_TTL": "garbage"},
 	} {
 		if _, err := evidence.SettingsFromEnv(func(k string) string { return env[k] }, "BVPC_"); err == nil {
 			t.Errorf("%s: accepted", name)

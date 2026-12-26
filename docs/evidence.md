@@ -205,7 +205,7 @@ client takes a checker in `Client.Evidence`.
 | `BVPC_EVIDENCE_RPKI_CLIENT_ARGS` | `rpki_client_args` | more options |
 | `BVPC_EVIDENCE_WORK_DIR` | `work_dir` | where one check's files are written; empty: the system's |
 | `BVPC_EVIDENCE_TIMEOUT` | `timeout` | one validator's bound, 30 s when not set |
-| `BVPC_EVIDENCE_TTL` | | how long an accepted verdict is kept, 10 minutes when not set. Lower it to see a revocation sooner ([border.md](border.md#how-soon-a-revocation-takes-effect)) |
+| `BVPC_EVIDENCE_TTL` | | how long an accepted verdict is kept, 10 minutes when not set. It also bounds how long the validated ROA payloads for kind 3 are kept. Lower it to see a revocation sooner ([border.md](border.md#how-soon-a-revocation-takes-effect)) |
 
 A relative path, a validator without its TALs, or options for a
 validator not named stop the start. The holder fails closed:
