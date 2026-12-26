@@ -294,7 +294,8 @@ type Checker struct {
 	vrpsAt   time.Time
 	vrpsSet  bool
 	vrpsRun  *vrpFlight // the source's run going now, if any
-	vrpsGen  uint64     // counts Forget: a run begun before one keeps nothing
+	vrpsGen  uint64     // counts Forget and Close: a run begun before one keeps nothing
+	closed   bool       // Close was called: every later check is validator_down
 }
 
 // verdict is the validators' answer on one evidence, made at at and kept
@@ -360,6 +361,9 @@ func (c *Checker) Check(ctx context.Context, kind uint8, ev []byte, cl Claim, no
 }
 
 func (c *Checker) check(ctx context.Context, kind uint8, ev []byte, cl Claim, now time.Time, maxAge time.Duration) (time.Time, error) {
+	if c.isClosed() {
+		return now, errClosed()
+	}
 	switch kind {
 	case vrec.EvidenceAttestation:
 		return c.checkRSC(ctx, ev, cl, now, maxAge)
@@ -528,6 +532,31 @@ func (c *Checker) keep(key [32]byte, v verdict, now time.Time) {
 	}
 	c.cache[key] = v
 }
+
+// Close cancels the ROA payload run going now, if any (its waiters are
+// refused validator_down), and makes every later check validator_down.
+// Nothing a cancelled run returns is kept. Close is idempotent.
+func (c *Checker) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
+	clear(c.cache)
+	c.vrps, c.vrpsSet = nil, false
+	c.vrpsGen++
+	if f := c.vrpsRun; f != nil {
+		c.vrpsRun = nil
+		f.cancel()
+	}
+	return nil
+}
+
+func (c *Checker) isClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
+func errClosed() *Refusal { return refuse(ReasonValidatorDown, "the checker is closed") }
 
 // Forget drops every kept verdict and the ROA payloads: the next check
 // asks the validators again.

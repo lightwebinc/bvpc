@@ -59,12 +59,17 @@ func (c *Checker) checkOrigin(ctx context.Context, cl Claim, now time.Time) erro
 }
 
 // vrpFlight is one run of the ROA payload source: done closes when it
-// ends, and v and err are its result (set before done closes).
+// ends, and v and err are its result (set before done closes). cancel
+// ends the run's context (Close).
 type vrpFlight struct {
-	done    chan struct{}
-	v       []VRP
-	err     error
-	waiters int // callers waiting on it now, under Checker.mu
+	done   chan struct{}
+	v      []VRP
+	err    error
+	cancel context.CancelFunc
+	// waiters counts the callers waiting on the run now, under Checker.mu.
+	// Nothing decides on it; it is what the flight tests read to know every
+	// caller is waiting before they release the source, without timing.
+	waiters int
 }
 
 // payloads gives the kept payloads, or asks the source when they are older
@@ -80,13 +85,23 @@ type vrpFlight struct {
 //     the run. A failure is given to the callers waiting on that run and
 //     kept no longer: the next caller starts a new run (validator_down is
 //     never cached).
+//   - A run ends at Timeout whether or not the source has returned: its
+//     waiters are refused validator_down and the flight is dropped, so the
+//     next caller starts a new run. A source that ignores its context
+//     cannot hold the flight.
 //   - Forget drops the kept payloads; a run that was going when Forget was
 //     called keeps nothing.
+//   - Close cancels the run going now (its waiters are refused
+//     validator_down) and every later call is refused validator_down.
 func (c *Checker) payloads(ctx context.Context, now time.Time) ([]VRP, error) {
 	if c.Origin == nil {
 		return nil, refuse(ReasonOriginNoSource, "no source of validated ROA payloads is configured")
 	}
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil, errClosed()
+	}
 	if c.vrpsSet && !now.Before(c.vrpsAt) && now.Before(c.vrpsAt.Add(orDur(c.TTL, DefaultTTL))) {
 		v := c.vrps
 		c.mu.Unlock()
@@ -94,10 +109,11 @@ func (c *Checker) payloads(ctx context.Context, now time.Time) ([]VRP, error) {
 	}
 	f := c.vrpsRun
 	if f == nil {
-		f = &vrpFlight{done: make(chan struct{})}
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), orDur(c.Timeout, DefaultTimeout))
+		f = &vrpFlight{done: make(chan struct{}), cancel: cancel}
 		c.vrpsRun = f
 		gen := c.vrpsGen
-		go c.runVRPs(context.WithoutCancel(ctx), f, gen, now)
+		go c.runVRPs(rctx, f, gen, now)
 	}
 	f.waiters++
 	c.mu.Unlock()
@@ -115,14 +131,32 @@ func (c *Checker) payloads(ctx context.Context, now time.Time) ([]VRP, error) {
 	return f.v, nil
 }
 
-// runVRPs runs the source once for f, keeps a success unless Forget was
-// called since the run began (gen), and ends the flight.
+// runVRPs runs the source once for f under ctx (bounded by Timeout,
+// cancelled by Close), keeps a success unless Forget or Close was called
+// since the run began (gen), and ends the flight. The flight ends when ctx
+// does even if the source has not returned; the source's late answer is
+// dropped.
 func (c *Checker) runVRPs(ctx context.Context, f *vrpFlight, gen uint64, now time.Time) {
-	vctx, cancel := context.WithTimeout(ctx, orDur(c.Timeout, DefaultTimeout))
-	defer cancel()
-	v, err := c.Origin.VRPs(vctx)
-	if err == nil && vctx.Err() != nil {
-		err = vctx.Err()
+	defer f.cancel()
+	type answer struct {
+		v   []VRP
+		err error
+	}
+	got := make(chan answer, 1) // buffered: a late source never blocks
+	go func() {
+		v, err := c.Origin.VRPs(ctx)
+		got <- answer{v, err}
+	}()
+	var v []VRP
+	var err error
+	select {
+	case a := <-got:
+		v, err = a.v, a.err
+		if err == nil && ctx.Err() != nil {
+			err = ctx.Err()
+		}
+	case <-ctx.Done():
+		err = ctx.Err()
 	}
 	f.v, f.err = v, err
 	c.mu.Lock()
