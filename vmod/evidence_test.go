@@ -93,18 +93,23 @@ func TestEvidenceConfig(t *testing.T) {
 		"options without a binary": {"BVPC_EVIDENCE_RPKI_CLIENT_TALS": "/t/lab.tal"},
 		"bad timeout":              {"BVPC_EVIDENCE_TIMEOUT": "soon"},
 		"zero timeout":             {"BVPC_EVIDENCE_TIMEOUT": "0s"},
+		"bad TTL":                  {"BVPC_EVIDENCE_TTL": "-1m"},
+		"zero TTL":                 {"BVPC_EVIDENCE_TTL": "0s"},
+		"garbage TTL":              {"BVPC_EVIDENCE_TTL": "garbage"},
 	} {
 		if _, err := evidence.SettingsFromEnv(func(k string) string { return env[k] }, "BVPC_"); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
 	env := map[string]string{"BVPC_EVIDENCE_ROUTINATOR": "/bin/routinator", "BVPC_EVIDENCE_ROUTINATOR_TALS": "/t",
-		"BVPC_EVIDENCE_RPKI_CLIENT": "/bin/rpki-client", "BVPC_EVIDENCE_RPKI_CLIENT_TALS": "/t/a.tal, /t/b.tal", "BVPC_EVIDENCE_TIMEOUT": "5s"}
+		"BVPC_EVIDENCE_RPKI_CLIENT": "/bin/rpki-client", "BVPC_EVIDENCE_RPKI_CLIENT_TALS": "/t/a.tal, /t/b.tal", "BVPC_EVIDENCE_TIMEOUT": "5s",
+		"BVPC_EVIDENCE_TTL": "1m"}
 	s, err := evidence.SettingsFromEnv(func(k string) string { return env[k] }, "BVPC_")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Names() != "routinator,rpki-client" || s.Warning() != "" || len(s.RPKIClientTALs) != 2 || s.Timeout != 5*time.Second {
+	if s.Names() != "routinator,rpki-client" || s.Warning() != "" || len(s.RPKIClientTALs) != 2 || s.Timeout != 5*time.Second ||
+		s.TTL != time.Minute || s.Checker().TTL != time.Minute {
 		t.Fatalf("settings %+v", s)
 	}
 	delete(env, "BVPC_EVIDENCE_RPKI_CLIENT")
