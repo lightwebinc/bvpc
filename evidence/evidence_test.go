@@ -222,7 +222,7 @@ func TestAccept(t *testing.T) {
 // TestRefusals: each refusal of build item 6, and the others this package
 // names. Nothing here is accepted.
 func TestRefusals(t *testing.T) {
-	revoked := &Refusal{Reason: ReasonRevoked, Err: errors.New("certificate has been revoked")}
+	revoked := &Refusal{Reason: ReasonInvalid, Err: errors.New("certificate has been revoked")}
 	cases := []struct {
 		name   string
 		mod    func(t *testing.T, f *fixture)
@@ -249,11 +249,11 @@ func TestRefusals(t *testing.T) {
 			f.rebind(t, func(b *vrec.Binding) { b.NotAfter = uint64(t0.Unix()) })
 		}, nil, t0, ReasonExpired},
 		{"not yet valid", nil, nil, t0.Add(-2 * time.Hour), ReasonNotYet},
-		{"revoked", nil, func() []Validator { return []Validator{&Fake{Err: revoked}} }, t0, ReasonRevoked},
-		{"revoked by the second", nil, func() []Validator { return []Validator{&Fake{}, &Fake{Err: revoked}} }, t0, ReasonRevoked},
+		{"revoked", nil, func() []Validator { return []Validator{&Fake{Err: revoked}} }, t0, ReasonInvalid},
+		{"revoked by the second", nil, func() []Validator { return []Validator{&Fake{}, &Fake{Err: revoked}} }, t0, ReasonInvalid},
 		{"a refusal wins over the first's outage", nil, func() []Validator {
 			return []Validator{&Fake{Err: &Refusal{Reason: ReasonValidatorDown, Err: errors.New("no cache")}}, &Fake{Err: revoked}}
-		}, t0, ReasonRevoked},
+		}, t0, ReasonInvalid},
 		{"down only when none is definite", nil, func() []Validator {
 			return []Validator{&Fake{}, &Fake{Err: errors.New("broken")}}
 		}, t0, ReasonValidatorDown},
@@ -408,7 +408,7 @@ func TestCache(t *testing.T) {
 	// A refusal is kept for RefusedTTL.
 	c.Forget()
 	v.Reset()
-	v.Err = &Refusal{Reason: ReasonRevoked, Err: errors.New("revoked")}
+	v.Err = &Refusal{Reason: ReasonInvalid, Err: errors.New("revoked")}
 	_ = check(t0)
 	_ = check(t0.Add(30 * time.Second))
 	if v.Calls() != 1 {
@@ -439,6 +439,50 @@ func TestCache(t *testing.T) {
 		}
 		if len(c2.cache) > 2 {
 			t.Fatalf("%d entries", len(c2.cache))
+		}
+	}
+}
+
+// TestDefaultTTLBoundsRevocation: with the default TTL, a grant revoked
+// after it was accepted is refused once DefaultTTL has passed, and not
+// before; DefaultTTL is no longer than the recommended validator cache
+// refresh (5 minutes), so a holder adds at most one refresh period.
+func TestDefaultTTLBoundsRevocation(t *testing.T) {
+	if DefaultTTL > 5*time.Minute {
+		t.Fatalf("DefaultTTL %v is longer than the 5 minute cache refresh", DefaultTTL)
+	}
+	f := newFixture(t)
+	ev := f.evidence(t)
+	v := &Fake{}
+	c := &Checker{Validators: []Validator{v}}
+	check := func(at time.Time) error {
+		return c.Check(context.Background(), vrec.EvidenceAttestation, ev, f.claim, at)
+	}
+	if err := check(t0); err != nil {
+		t.Fatal(err)
+	}
+	v.Err = &Refusal{Reason: ReasonInvalid, Err: errors.New("revoked")}
+	if err := check(t0.Add(DefaultTTL - time.Second)); err != nil || v.Calls() != 1 {
+		t.Fatalf("inside DefaultTTL: %v, %d calls", err, v.Calls())
+	}
+	if err := check(t0.Add(DefaultTTL)); Reason(err) != ReasonInvalid || v.Calls() != 2 {
+		t.Fatalf("at DefaultTTL: %v, %d calls", err, v.Calls())
+	}
+	// The refusal is kept for DefaultRefusedTTL, then asked again.
+	v.Err = nil
+	if err := check(t0.Add(DefaultTTL + DefaultRefusedTTL - time.Second)); Reason(err) != ReasonInvalid || v.Calls() != 2 {
+		t.Fatalf("inside DefaultRefusedTTL: %v, %d calls", err, v.Calls())
+	}
+	if err := check(t0.Add(DefaultTTL + DefaultRefusedTTL)); err != nil || v.Calls() != 3 {
+		t.Fatalf("after DefaultRefusedTTL: %v, %d calls", err, v.Calls())
+	}
+	// validator_down is never kept: every check asks again.
+	c.Forget()
+	v.Reset()
+	v.Err = errors.New("no cache")
+	for i := range 3 {
+		if err := check(t0); Reason(err) != ReasonValidatorDown || v.Calls() != i+1 {
+			t.Fatalf("down %d: %v, %d calls", i, err, v.Calls())
 		}
 	}
 }
@@ -558,14 +602,14 @@ func TestCheckGrantAge(t *testing.T) {
 	if err != nil || !at.Equal(t0) || v.Calls() != 1 {
 		t.Fatalf("young cache: %v at %v, %d calls", err, at, v.Calls())
 	}
-	v.Err = &Refusal{Reason: ReasonRevoked, Err: errors.New("revoked")}
+	v.Err = &Refusal{Reason: ReasonInvalid, Err: errors.New("revoked")}
 	later := t0.Add(time.Minute)
 	at, err = c.CheckGrant(ctx, g, later, time.Minute)
-	if Reason(err) != ReasonRevoked || !at.Equal(later) || v.Calls() != 2 {
+	if Reason(err) != ReasonInvalid || !at.Equal(later) || v.Calls() != 2 {
 		t.Fatalf("old cache: %v at %v, %d calls", err, at, v.Calls())
 	}
 	// Zero maxAge takes any cached verdict, as Check does.
-	if at, err = c.CheckGrant(ctx, g, later.Add(30*time.Second), 0); Reason(err) != ReasonRevoked || !at.Equal(later) || v.Calls() != 2 {
+	if at, err = c.CheckGrant(ctx, g, later.Add(30*time.Second), 0); Reason(err) != ReasonInvalid || !at.Equal(later) || v.Calls() != 2 {
 		t.Fatalf("any age: %v at %v, %d calls", err, at, v.Calls())
 	}
 	if _, err := c.CheckGrant(ctx, nil, t0, 0); Reason(err) != ReasonForm {

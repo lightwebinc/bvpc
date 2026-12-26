@@ -118,7 +118,14 @@ facts this package reads itself:
 | anything else, a revoked EE certificate included | `rsc_invalid` from rpki-client; `validator_down` from Routinator |
 
 The tool's own words stay in the refusal's detail, for the reader.
-`revoked` is kept for other checkers; these two validators never give it.
+There is no `revoked` reason: neither validator reports a revocation in a
+machine-readable form, so a revoked EE certificate is `rsc_invalid`.
+
+A definite revocation or overclaim refusal needs rpki-client in the
+validator list. With Routinator alone, a revoked EE certificate (or an RSC
+whose resources its certificate does not hold, when check 6 does not catch
+it) gives only `validator_down`: never an acceptance, and a holder drops
+the route after its own grace, but never a final refusal.
 
 | Output | Read as |
 |---|---|
@@ -135,6 +142,12 @@ it wins over another validator's `validator_down`: with rpki-client
 configured, a revoked EE certificate is a final refusal. `validator_down`
 is returned only when no validator gives a definite answer.
 
+Known limit: rpki-client run on a stale or partial cache can report
+`"validation": "Failed"` with exit status 0 and its JSON. That reads as a
+definite `rsc_invalid`, and it is kept for `RefusedTTL` (1 minute), so a
+good grant is refused until the cache is synced and the minute passes.
+Keep the rpki-client cache synced on a timer.
+
 A validator that is missing, exits in a way not listed above, writes more
 than 4 MiB, does not answer within the timeout (30 seconds by default), or
 writes output this package does not read, is `validator_down`. That is a
@@ -149,9 +162,16 @@ grant, key, AS number or prefix.
 
 | Verdict | Kept until the earliest of |
 |---|---|
-| accepted | now plus `TTL` (10 minutes by default, `BVPC_EVIDENCE_TTL` in the module); the EE certificate's notAfter; the binding's not-after |
+| accepted | now plus `TTL` (5 minutes by default, `BVPC_EVIDENCE_TTL` in the module); the EE certificate's notAfter; the binding's not-after |
 | refused by a validator | now plus `RefusedTTL` (1 minute by default); the same two expiries |
 | `validator_down` | not kept |
+
+An accepted verdict covers a revocation for up to `TTL`: a holder sees a
+revoked EE certificate at most `TTL` after its validators' caches hold the
+new CRL. The default `TTL` equals the recommended cache refresh (5
+minutes, [border.md](border.md#how-soon-a-revocation-takes-effect)); a
+shorter one asks the validators more often against the same cache and
+gains nothing until the refresh is shorter too.
 
 At most `MaxEntries` verdicts (4,096 by default) are kept. When full,
 expired ones are dropped first, then refusals, then the oldest, so a flood
@@ -238,7 +258,7 @@ client takes a checker in `Client.Evidence`.
 | `BVPC_EVIDENCE_RPKI_CLIENT_ARGS` | `rpki_client_args` | more options |
 | `BVPC_EVIDENCE_WORK_DIR` | `work_dir` | where one check's files are written; empty: the system's |
 | `BVPC_EVIDENCE_TIMEOUT` | `timeout` | one validator's bound, 30 s when not set |
-| `BVPC_EVIDENCE_TTL` | | how long an accepted verdict is kept, 10 minutes when not set. It also bounds how long the validated ROA payloads for kind 3 are kept. Lower it to see a revocation sooner ([border.md](border.md#how-soon-a-revocation-takes-effect)) |
+| `BVPC_EVIDENCE_TTL` | | how long an accepted verdict is kept, 5 minutes when not set (the recommended validator cache refresh). It also bounds how long the validated ROA payloads for kind 3 are kept. Lower it to see a revocation sooner ([border.md](border.md#how-soon-a-revocation-takes-effect)) |
 
 A relative path, a validator without its TALs, or options for a
 validator not named stop the start. The holder fails closed:

@@ -58,7 +58,7 @@ func TestEvidenceKind2(t *testing.T) {
 	t.Run("refused by a validator", func(t *testing.T) {
 		r := newRig(t)
 		r.cfg.Verifier = &evidence.Checker{Validators: []evidence.Validator{&evidence.Fake{},
-			&evidence.Fake{Err: &evidence.Refusal{Reason: evidence.ReasonRevoked, Err: errors.New("certificate has been revoked")}}}}
+			&evidence.Fake{Err: &evidence.Refusal{Reason: evidence.ReasonInvalid, Err: errors.New("certificate has been revoked")}}}}
 		r.mount(r.tracker)
 		r.must(r.owner.Carry(t, r.kind2Grant(1)))
 		r.refused("revoked", r.gw.Carry(t, r.route(route, 1, vtest.Later)), vrec.ReasonEvidence, false)

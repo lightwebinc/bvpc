@@ -94,7 +94,7 @@ these steps, each at most:
 |---|---|---|
 | The validators' caches hold the new CRL | the interval of the Routinator `update` and the rpki-client sync, plus the publication point's own delay | the timers that refresh the caches (or `-routinator-update`) |
 | The export runs again | the interval of `bvpc export bgp` | its timer |
-| A holder drops its accepted verdict | `TTL`: 10 minutes by default | `BVPC_EVIDENCE_TTL` (module), `evidence.Checker.TTL` (a gateway) |
+| A holder drops its accepted verdict | `TTL`: 5 minutes by default | `BVPC_EVIDENCE_TTL` (module), `evidence.Checker.TTL` (a gateway) |
 
 `bvpc export bgp` is one run: it keeps no verdict from an earlier run,
 so for the export the cache TTL adds nothing. It counts at a holder that
