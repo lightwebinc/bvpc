@@ -36,8 +36,8 @@ manifest (RFC 9286) and CRL. The lab therefore publishes both, and both
 validators fetch them through rsync (the trial maps the rsync URI to a
 local directory; a lab host would serve it with an rsync daemon or RRDP).
 
-Routinator 0.16.2 checks RSCs only through the `rsc` command; we found no
-RSC endpoint in its HTTP server. The command validates the repository
+Routinator 0.16.2 checks RSCs only through the `rsc` command, not through
+its HTTP server. The command validates the repository
 each time (`-n` uses the cache without updating it), so a checker beside
 the gateway calls it and caches the verdict.
 
