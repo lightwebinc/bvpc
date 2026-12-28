@@ -1008,6 +1008,10 @@ func routePublish(ctx context.Context, c *cmd, args []string) error {
 	viaProof := c.fs.String("via-topic-proof", "", "with -via-topic: that topic's ownership proof, a file")
 	var peerHosts multi
 	c.fs.Var(&peerHosts, "peer-host", "with -peer: an overlay host that carries the peer network; give it once for each (default: the hosts of -host)")
+	// The validators the holders ask about a grant by evidence kind 2 or 3: without them such a
+	// grant gives this check nothing, and the route of its member is refused here.
+	var vf validatorFlags
+	vf.register(c)
 	if err := c.parse(args); err != nil {
 		return err
 	}
@@ -1089,6 +1093,9 @@ func routePublish(ctx context.Context, c *cmd, args []string) error {
 		// The check a holder makes of a route's authority, against the
 		// grants and peering records the hosts hold now.
 		st := &vrec.State{Network: n.id, Owner: view.Owner, Now: n.now, Grants: map[vrec.Name]*vrec.Grant{}, Peerings: peeringsOf(view)}
+		if vf.rt != "" || vf.rc != "" {
+			st.Evidence = vf.checker(vrec.EvidenceAttestation)
+		}
 		for _, g := range view.Grants() {
 			st.Grants[vrec.Name{Network: n.id, Kind: vrec.KindGrant, Subject: g.Member}] = g
 		}
