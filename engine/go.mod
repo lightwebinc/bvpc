@@ -5,8 +5,8 @@ go 1.27.4
 require (
 	github.com/bsv-blockchain/go-sdk v1.7.12
 	github.com/lightwebinc/bcommon v0.69.0
-	github.com/lightwebinc/bvpc v0.0.0
-	github.com/lightwebinc/overlay-engine v0.40.1
+	github.com/lightwebinc/bvpc v0.10.3
+	github.com/lightwebinc/overlay-engine v0.40.2
 )
 
 require (
@@ -40,7 +40,7 @@ require (
 	github.com/lightwebinc/bsecret v0.14.0 // indirect
 	github.com/lightwebinc/bstore v0.50.1 // indirect
 	github.com/lightwebinc/bweb v0.20.0 // indirect
-	github.com/lightwebinc/overlay-bridge v0.19.2 // indirect
+	github.com/lightwebinc/overlay-bridge v0.26.2 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/minio/minlz v1.0.1-0.20250507153514-87eb42fe8882 // indirect
 	github.com/mrz1836/go-whatsonchain v1.4.0 // indirect
